@@ -1,6 +1,20 @@
 <?php
 declare(strict_types=1);
 
+if (PHP_SAPI === 'cli-server') {
+    $requestPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+    $staticPath = is_string($requestPath) ? realpath(__DIR__ . $requestPath) : false;
+    if (
+        $requestPath !== '/'
+        && $staticPath !== false
+        && str_starts_with($staticPath, __DIR__ . DIRECTORY_SEPARATOR)
+        && is_file($staticPath)
+        && preg_match('/\.(?:css|js|html|png|svg|ico|webmanifest)\z/i', $staticPath) === 1
+    ) {
+        return false;
+    }
+}
+
 $config = require dirname(__DIR__) . '/app/bootstrap.php';
 require_once dirname(__DIR__) . '/app/auth.php';
 require_once dirname(__DIR__) . '/app/account_admin.php';

@@ -679,28 +679,5 @@ HTML;
 function dashboard_page(array $account): string
 {
     $username = escape_html($account['username']);
-    $token = escape_html(csrf_token());
-    return <<<HTML
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>TripSplit</title>
-</head>
-<body>
-    <main>
-        <h1>TripSplit</h1>
-        <p>Signed in as {$username}. Add groups and plan trips here.</p>
-        <nav aria-label="TripSplit sections">
-            <ul><li><a href="/expenses">Personal expenses</a></li><li><a href="/groups">Manage groups</a></li><li><a href="/trips">Plan trips</a></li></ul>
-        </nav>
-        <form method="post" action="/logout">
-            <input type="hidden" name="csrf_token" value="{$token}">
-            <button type="submit">Sign out</button>
-        </form>
-    </main>
-</body>
-</html>
-HTML;
+    return app_page('Home', $account, '<h1>TripSplit</h1><p>Signed in as ' . $username . '. Manage your expenses, groups, and trips from the navigation.</p>');
 }

@@ -501,6 +501,8 @@ try {
         'password' => 'correct-horse-password',
     ], ['REMOTE_ADDR' => '192.0.2.11']);
     $assert($signedIn['status'] === 303 && $signedIn['headers']['Location'] === '/', 'Valid sign-in redirects to the protected home.');
+    $homePage = handle_request($pdo, $config, 'GET', '/');
+    $assert($homePage['status'] === 200 && str_contains($homePage['body'], 'id="network-status"') && str_contains($homePage['body'], 'src="/app.js"'), 'The signed-in home loads the same offline app shell as ledger pages.');
     $convertedPersonalPage = handle_request($pdo, $config, 'GET', '/expenses', [], [], ['convert_to' => 'USD']);
     $assert($convertedPersonalPage['status'] === 200 && str_contains($convertedPersonalPage['body'], 'Convert totals to') && str_contains($convertedPersonalPage['body'], 'Converted total USD'), 'Personal summaries accept a selected display currency.');
     $invalidConversionTarget = handle_request($pdo, $config, 'GET', '/expenses', [], [], ['convert_to' => 'CHF']);

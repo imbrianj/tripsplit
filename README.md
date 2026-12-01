@@ -2,7 +2,7 @@
 
 A small, self-hosted tool for personal expenses, splitting costs with friends, and keeping a simple trip itinerary. It is intended for personal use, with no subscriptions or expense quotas.
 
-**Status:** The original feature set and the requested additions—verified signup, email invitations, custom shares, display-only currency conversion, and a basic offline shell—are implemented. Automated checks pass; live mail, full MySQL verification, browser offline/phone checks, and hosting verification remain. See [CHECKLIST.md](CHECKLIST.md) for current implementation status and verification.
+**Status:** The original feature set and the requested additions—verified signup, email invitations, custom shares, display-only currency conversion, and a basic offline shell—are implemented. The 255-check suite passes on SQLite and MySQL 8.0, and local Chromium checks pass for offline recovery, phone-width layout, and keyboard focus. Real email delivery and the selected hosting account's HTTPS/runtime configuration remain unverified; see [CHECKLIST.md](CHECKLIST.md).
 
 ## First-release target behavior
 
