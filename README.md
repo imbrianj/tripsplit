@@ -1,21 +1,84 @@
 # TripSplit
 
-A small, self-hosted tool for personal expenses, splitting costs with friends on a trip, and keeping a simple trip itinerary. It is intended for personal use, with no subscriptions or expense quotas.
+A small, self-hosted tool for personal expenses, splitting costs with friends, and keeping a simple trip itinerary. It is intended for personal use, with no subscriptions or expense quotas.
 
-**Status:** Planning only. There is no application to run yet. [CHECKLIST.md](CHECKLIST.md) is the scoped implementation plan and progress tracker; [AGENTS.md](AGENTS.md) sets the working rules.
+**Status:** Foundation, account access, groups, trips, core money calculations, personal and group expense ledgers, repeat drafts, balances, repayments, activity history, date/currency filters with spending summaries, trip itineraries, narrow guest settlement links, and CSV export are implemented. Complete-journey verification and release preparation remain. [CHECKLIST.md](CHECKLIST.md) is the scoped implementation plan and progress tracker; [AGENTS.md](AGENTS.md) sets the working rules.
 
 ## First-release shape
 
-- Each person has a private personal expense ledger.
-- A trip has an owner and optionally other members. Its members share an expense ledger and a basic day-by-day itinerary. A trip with just its owner is a personal trip.
-- A shared expense has one payer and an equal split among selected trip participants. Balances and suggested repayments are per person and per currency. Payments made outside the app can be recorded.
-- An itinerary entry is entered manually, with a title, date, and optional local time, location, and notes. Everyone in the trip can see its entries.
-- Download a simple expense CSV for the selected personal or trip ledger.
+- Each person has a private personal expense ledger. A group has its own shared ledger and can be used without a trip.
+- Trips can be personal or linked to a group. Personal trips belong to their creator; only group owners create and edit group-trip details. A trip's audience is fixed when created. One group can have multiple trips; trip expense views filter the same group ledger.
+- A shared expense has one payer and an equal split among selected group members. Group balances and suggested repayments are per person and per currency; trip views show spending and do not create a second settlement. External payments can be recorded and optionally acknowledged.
+- Itineraries are entered manually, with local times, confirmation details, and personal checkmarks. A narrow, expiring guest link can show the live group settlement summary without granting access to its expenses or itinerary.
+- Basic filters, spending totals, activity history, expense repeat, and a simple expense CSV support everyday use and reconciliation.
 
-See the checklist for exact behavior, permissions, a concrete acceptance journey, and deferred features. These are practical starting assumptions for a rebuild, not claims that the old application behaved this way or that anything has been implemented.
+See the checklist for exact behavior, permissions, a concrete acceptance journey, and deferred features. The status above describes the current implementation; remaining first-release work is tracked there.
 
 ## Proposed technical approach
 
 Start fresh with a small server-rendered PHP application and MySQL, HTML and semantic CSS, adding vanilla JavaScript only where it helps. This fits the inexpensive PHP/MySQL hosting available to the original project and avoids a separate frontend build, API, and synchronization layer. Use a single application and database; keep deployment and dependencies simple. Revisit this choice before implementation if the intended host cannot support it.
 
+Tests should protect valuable behavior and finish in seconds. The complete required automated suite must run in under 60 seconds, targeting 30 seconds or less, locally and in CI after dependencies and services are ready. See [AGENTS.md](AGENTS.md) for the testing rules.
+
+## Local development
+
+Install PHP 8.2 or newer with the PDO MySQL extension, plus MySQL 8.0 or a compatible MySQL server. No Composer packages or frontend build are needed. Copy `.env.example` to `.env`, set local database values and the site's HTTPS origin in `APP_URL`, and replace `APP_KEY` with a random secret (for example, `php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'`). `APP_URL` is used to create shareable guest settlement links. Load the environment before running database commands:
+
+```sh
+set -a
+. ./.env
+set +a
+```
+
+Create the application and test databases, then load the schema into the application database:
+
+```sh
+mysql --host="$DB_HOST" --port="$DB_PORT" --user="$DB_USER" --password "$DB_NAME" < database/schema.sql
+```
+
+Keep the test database separate. `php tests/run.php` drops and recreates its application tables in `TEST_DB_NAME`, which must end in `_test`; it does not touch the configured application database. Run checks, then start the server from the repository root:
+
+```sh
+php tests/run.php
+php -S 127.0.0.1:8000 -t public public/index.php
+```
+
+Open `http://127.0.0.1:8000`. The command uses `index.php` as the PHP development server's router; on Apache, `public/.htaccess` provides the same routing. The check includes fixture setup and cleanup in its reported runtime. CI uses MySQL. For local checks without a MySQL server, set `TEST_DB_DRIVER=sqlite`; the same account/session checks run against a temporary SQLite fixture.
+
+## Before hosting
+
+For a hosted installation, set the site's document root to `public/`, use a supported PHP release with `pdo_mysql`, create the database and user through the host, and load `database/schema.sql`. Set `APP_ENV=production`, `APP_DEBUG=0`, `APP_COOKIE_SECURE=1`, a unique random `APP_KEY`, and an HTTPS `APP_URL`; never expose `.env` or place database dumps under `public/`. Verify the domain's HTTPS certificate and redirect behavior, then confirm the deployed PHP version and `pdo_mysql` extension from the hosting account before creating real data. DreamHost documents PHP 8.2 and newer as available versions and MySQL 8 for shared services, but the account's selected versions, DB host, and site HTTPS must be checked in that account ([PHP versions](https://help.dreamhost.com/hc/en-us/articles/215082337-What-versions-of-PHP-are-available-at-DreamHost), [MySQL overview](https://help.dreamhost.com/hc/en-us/articles/215099117-MySQL-overview), [SSL overview](https://help.dreamhost.com/hc/en-us/articles/215089118-Adding-an-SSL-certificate-overview)).
+
+## Operator account setup
+
+There is no public signup or web-based account administration. From an SSH shell in the application directory, create or reset an account using the CLI command below; the password is read without echoing and is not put in shell history:
+
+```sh
+read -r -s -p 'New password: ' TRIPSPLIT_PASSWORD; printf '\n'
+export TRIPSPLIT_PASSWORD
+php bin/account.php create operator
+unset TRIPSPLIT_PASSWORD
+```
+
+Use `reset` instead of `create` to change an existing account's password. Passwords must be at least 12 characters. A reset invalidates that account's active sessions. DreamHost requires a shell-enabled user to run CLI commands over SSH; see [DreamHost's SSH overview](https://help.dreamhost.com/hc/en-us/articles/216041267-SSH-overview) and [PHP CLI overview](https://help.dreamhost.com/hc/en-us/articles/214202238-Command-line-PHP-overview).
+
 The existing [FreeSplit repository](https://github.com/imbrianj/freesplit) is a reference for product intent and lessons learned, not a dependency or migration target. Its code and uncommitted changes remain there.
+
+## Backup and restore
+
+Back up the application database regularly and store the dump somewhere private and separate from the web root. A dump contains personal and group expense data. The commands below use the MySQL client and the database settings loaded from `.env`:
+
+```sh
+umask 077
+mysqldump --host="$DB_HOST" --port="$DB_PORT" --user="$DB_USER" --password \
+  --single-transaction --routines --triggers "$DB_NAME" > tripsplit-backup.sql
+```
+
+Restore into the intended database after confirming its name and that overwriting its contents is acceptable:
+
+```sh
+mysql --host="$DB_HOST" --port="$DB_PORT" --user="$DB_USER" --password \
+  "$DB_NAME" < tripsplit-backup.sql
+```
+
+Keep the dump protected with restrictive file permissions and your normal encrypted backup storage; remove temporary local copies when they are no longer needed. This is a logical database backup only. Keep a separate copy of the application code and configuration, and preserve `APP_KEY` when restoring an installation. Test restores with synthetic data before relying on backups.
