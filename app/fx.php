@@ -101,34 +101,37 @@ function fx_convert_minor(int $sourceMinor, string $sourceCurrency, string $targ
     return (int) $rounded;
 }
 
-function fx_fetch_payload(array $config, string $url): string
+function fx_fetch_payload(array $config, string $url, float $timeoutSeconds = 5.0): string
 {
+    $timeoutSeconds = max(0.05, min(5.0, $timeoutSeconds));
     if (isset($config['fx_fetcher']) && is_callable($config['fx_fetcher'])) {
-        $body = ($config['fx_fetcher'])($url);
+        $body = ($config['fx_fetcher'])($url, $timeoutSeconds);
         if (!is_string($body)) throw new RuntimeException('Reference-rate service is unavailable.');
         return $body;
     }
     if (function_exists('curl_init')) {
         $curl = curl_init($url);
-        curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS]);
+        curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT_MS => (int) ceil($timeoutSeconds * 1000), CURLOPT_CONNECTTIMEOUT_MS => (int) ceil(min(3.0, $timeoutSeconds) * 1000), CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS]);
         $body = curl_exec($curl);
         $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         curl_close($curl);
         if (!is_string($body) || $status !== 200) throw new RuntimeException('Reference-rate service is unavailable.');
         return $body;
     }
-    $context = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true, 'follow_location' => 0]]);
+    $context = stream_context_create(['http' => ['timeout' => $timeoutSeconds, 'ignore_errors' => true, 'follow_location' => 0]]);
     $body = @file_get_contents($url, false, $context);
     if (!is_string($body) || !isset($http_response_header[0]) || !str_contains($http_response_header[0], ' 200 ')) throw new RuntimeException('Reference-rate service is unavailable.');
     return $body;
 }
 
-function fx_latest_rate(PDO $pdo, array $config, string $base, string $quote): ?array
+function fx_latest_rate(PDO $pdo, array $config, string $base, string $quote, ?float $deadline = null): ?array
 {
     $cached = null;
     try {
+        $remaining = $deadline === null ? 5.0 : $deadline - microtime(true);
+        if ($remaining <= 0) throw new RuntimeException('Reference-rate summary time budget expired.');
         $url = FX_API_ROOT . '?' . http_build_query(['base' => $base, 'quotes' => $quote]);
-        $body = fx_fetch_payload($config, $url);
+        $body = fx_fetch_payload($config, $url, $remaining);
         $payload = json_decode($body, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
         if (!is_array($payload)) throw new RuntimeException('Invalid reference-rate response.');
         foreach ($payload as $row) {
@@ -175,13 +178,14 @@ function fx_summary(PDO $pdo, array $config, array $expenses, string $targetCurr
     $converted = 0;
     $dates = [];
     $usedCache = false;
+    $deadline = microtime(true) + 3.0;
     try {
         foreach ($totals as $sourceCurrency => $minor) {
             if ($sourceCurrency === $targetCurrency) {
                 $converted = money_add($converted, $minor);
                 continue;
             }
-            $rate = fx_latest_rate($pdo, $config, $sourceCurrency, $targetCurrency);
+            $rate = fx_latest_rate($pdo, $config, $sourceCurrency, $targetCurrency, $deadline);
             if ($rate === null) return ['status' => 'unavailable', 'currency' => $targetCurrency];
             $converted = money_add($converted, fx_convert_minor($minor, $sourceCurrency, $targetCurrency, $rate['rate']));
             $dates[] = $rate['date'];

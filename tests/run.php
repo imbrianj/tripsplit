@@ -198,14 +198,20 @@ try {
     $cachedSummaryMarkup = conversion_summary_row($cachedConversion);
     $assert(str_contains($cachedSummaryMarkup, 'Cached Frankfurter reference rates') && str_contains($cachedSummaryMarkup, 'effective 2026-11-30'), 'Converted summaries show the provider and effective rate date.');
     $freshFxConfig = $config;
-    $freshFxConfig['fx_fetcher'] = static fn (): string => '[{"date":"2026-12-01","base":"MXN","quote":"USD","rate":0.06}]';
+    $freshFxTimeout = null;
+    $freshFxConfig['fx_fetcher'] = static function (string $url, float $timeout) use (&$freshFxTimeout): string {
+        $freshFxTimeout = $timeout;
+        return '[{"date":"2026-12-01","base":"MXN","quote":"USD","rate":0.06}]';
+    };
     $freshConversion = fx_summary($pdo, $freshFxConfig, [['currency' => 'MXN', 'amount_minor' => 10000]], 'USD');
     $assert($freshConversion['amount_minor'] === 600 && $freshConversion['dates'] === ['2026-12-01'] && !$freshConversion['cached'], 'Fresh published rates refresh the date-aware cache.');
+    $assert(is_float($freshFxTimeout) && $freshFxTimeout > 0 && $freshFxTimeout <= 3, 'A summary caps each provider request by its shared time budget.');
     $missingConversion = fx_summary($pdo, $offlineFxConfig, [['currency' => 'KWD', 'amount_minor' => 1000]], 'USD');
     $assert($missingConversion['status'] === 'unavailable', 'Without fresh or cached rates the summary avoids a misleading conversion.');
 
     $login = handle_request($pdo, $config, 'GET', '/login');
     $assert($login['status'] === 200 && str_contains($login['body'], 'name="csrf_token"'), 'Sign-in form provides a CSRF token.');
+    $assert(str_contains($login['body'], 'href="/styles.css"') && str_contains($login['body'], 'class="stacked-form"'), 'Sign-in uses the shared responsive public-page shell.');
     $assert(str_contains($login['body'], 'name="viewport"') && str_contains($login['body'], 'for="username"'), 'Sign-in form has mobile and accessible labels.');
     $csrf = csrf_token();
     $csrfRejected = handle_request($pdo, $config, 'POST', '/login', ['username' => 'operator', 'password' => 'correct-horse-password']);
@@ -223,6 +229,7 @@ try {
     };
     $signupPage = handle_request($pdo, $signupConfig, 'GET', '/signup');
     $assert($signupPage['status'] === 200 && str_contains($signupPage['body'], 'type="email"'), 'Public signup provides an accessible email form.');
+    $assert(str_contains($signupPage['body'], 'href="/styles.css"') && str_contains($signupPage['body'], 'class="stacked-form"'), 'Signup uses the shared responsive public-page shell.');
     $signupResponse = handle_request($pdo, $signupConfig, 'POST', '/signup', [
         'csrf_token' => csrf_token(), 'username' => 'new.person', 'email' => ' New.Person@example.org ', 'password' => 'new-person-secure-password',
     ]);
@@ -578,6 +585,7 @@ try {
     set_itinerary_check($pdo, $ownerId, $groupItemId, false);
     $memberListPage = handle_request($pdo, $config, 'GET', '/groups/' . $groupId . '/members');
     $assert($memberListPage['status'] === 200 && str_contains($memberListPage['body'], 'member.two'), 'Group member pages show current members.');
+    $assert(str_contains(file_get_contents($root . '/public/styles.css'), 'overflow-wrap: anywhere') && str_contains(file_get_contents($root . '/public/styles.css'), 'flex-wrap: wrap'), 'Member rows allow long names to wrap on narrow screens.');
     $groupLedgerPage = handle_request($pdo, $config, 'GET', '/groups/' . $groupId . '/expenses');
     $assert($groupLedgerPage['status'] === 200 && str_contains($groupLedgerPage['body'], 'Updated shared lunch') && str_contains($groupLedgerPage['body'], 'name="participants[]"'), 'Current group members can open the shared ledger and its labeled expense form.');
     $assert(!str_contains($groupLedgerPage['body'], 'Dinner &lt;and&gt; coffee'), 'The group ledger does not expose personal expense descriptions.');
@@ -680,6 +688,7 @@ try {
     $assert($privateAccess['status'] === 404, 'A different account cannot open a personal trip.');
     $memberTripPage = handle_request($pdo, $config, 'GET', '/trips/' . $groupTripId);
     $assert($memberTripPage['status'] === 200 && !trip_itinerary($pdo, $memberId, $groupTripId)[0]['is_checked'], 'Each group member initially sees their own unchecked state.');
+    $assert(str_contains($memberTripPage['body'], 'aria-label="Done: Museum tour"'), 'Itinerary checkboxes are named for their event.');
     $memberItemCheck = handle_request($pdo, $config, 'POST', '/itinerary-items/' . $groupItemId . '/check', ['csrf_token' => csrf_token(), 'checked' => '1']);
     $assert($memberItemCheck['status'] === 303 && trip_itinerary($pdo, $memberId, $groupTripId)[0]['is_checked'] && !trip_itinerary($pdo, $ownerId, $groupTripId)[0]['is_checked'], 'One member’s checkmark does not change another member’s state.');
     $memberExpensesPage = handle_request($pdo, $config, 'GET', '/expenses');

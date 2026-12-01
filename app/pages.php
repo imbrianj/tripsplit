@@ -15,6 +15,25 @@ function conversion_summary_row(?array $conversion): string
     return '<li>Converted total ' . escape_html($currency) . ' ' . escape_html($amount) . ' · ' . $rateNote . '</li>';
 }
 
+function group_expense_fields(string $prefix, array $values, string $payerOptions, string $participantMarkup, string $tripOptions, string $submitLabel): string
+{
+    $id = static fn (string $field): string => $prefix . '-' . $field;
+    return '<label for="' . $id('description') . '">Description</label><input id="' . $id('description') . '" name="description" maxlength="255" value="' . escape_html($values['description']) . '" required>'
+        . '<label for="' . $id('date') . '">Purchase date</label><input id="' . $id('date') . '" name="purchase_date" type="date" value="' . escape_html($values['purchase_date']) . '" required>'
+        . '<label for="' . $id('time') . '">Local purchase time <span class="quiet-text">Optional</span></label><input id="' . $id('time') . '" name="purchase_time" type="time" value="' . escape_html($values['purchase_time']) . '">'
+        . '<label for="' . $id('timezone') . '">Purchase timezone <span class="quiet-text">Required with a time</span></label><select id="' . $id('timezone') . '" name="purchase_timezone"><option value="">Choose a timezone</option>' . timezone_options($values['purchase_timezone']) . '</select>'
+        . '<label for="' . $id('amount') . '">Amount</label><input id="' . $id('amount') . '" name="amount" inputmode="decimal" value="' . escape_html($values['amount']) . '" required>'
+        . '<label for="' . $id('currency') . '">Currency</label><select id="' . $id('currency') . '" name="currency">' . currency_options($values['currency']) . '</select>'
+        . '<label for="' . $id('payer') . '">Paid by</label><select id="' . $id('payer') . '" name="payer_id">' . $payerOptions . '</select>'
+        . '<fieldset><legend>Expense participants</legend>' . $participantMarkup . '</fieldset>'
+        . '<fieldset><legend>Split method</legend><label class="choice-label"><input type="radio" name="split_type" value="equal"' . ($values['split_type'] === 'equal' ? ' checked' : '') . '> Split equally</label><label class="choice-label"><input type="radio" name="split_type" value="custom"' . ($values['split_type'] === 'custom' ? ' checked' : '') . '> Enter custom shares</label><p class="quiet-text">Custom shares use this expense currency and must add up exactly to the total.</p></fieldset>'
+        . '<label for="' . $id('trip') . '">Trip <span class="quiet-text">Optional</span></label><select id="' . $id('trip') . '" name="trip_id">' . $tripOptions . '</select>'
+        . '<label for="' . $id('notes') . '">Notes <span class="quiet-text">Optional</span></label><textarea id="' . $id('notes') . '" name="notes">' . escape_html($values['notes']) . '</textarea>'
+        . '<label for="' . $id('card-amount') . '">Card charge amount <span class="quiet-text">Optional</span></label><input id="' . $id('card-amount') . '" name="card_charge_amount" inputmode="decimal" value="' . escape_html($values['card_charge_amount']) . '">'
+        . '<label for="' . $id('card-currency') . '">Card charge currency</label><select id="' . $id('card-currency') . '" name="card_charge_currency"><option value="">—</option>' . currency_options($values['card_charge_currency']) . '</select>'
+        . '<button type="submit">' . escape_html($submitLabel) . '</button>';
+}
+
 function app_page(string $title, array $account, string $content): string
 {
     $safeTitle = escape_html($title);
@@ -189,20 +208,7 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
         . '<label for="payment-from">Paid by</label><select id="payment-from" name="from_id">' . $paymentOptions . '</select><label for="payment-to">Paid to</label><select id="payment-to" name="to_id">' . $paymentOptions . '</select>'
         . '<label for="payment-amount">Amount</label><input id="payment-amount" name="amount" inputmode="decimal" required><label for="payment-currency">Currency</label><select id="payment-currency" name="currency">' . currency_options('USD') . '</select><label for="payment-notes">Notes <span class="quiet-text">Optional</span></label><textarea id="payment-notes" name="notes"></textarea><button type="submit">Record payment</button></form></section>'
         . '<section class="content-section"><h2>Add an expense</h2>' . $draftWarning . '<form method="post" action="/groups/' . $groupId . '/expenses" class="stacked-form">'
-        . '<input type="hidden" name="csrf_token" value="' . $token . '"><label for="group-exp-description">Description</label><input id="group-exp-description" name="description" maxlength="255" value="' . escape_html($values['description']) . '" required>'
-        . '<label for="group-exp-date">Purchase date</label><input id="group-exp-date" name="purchase_date" type="date" value="' . escape_html($values['purchase_date']) . '" required>'
-        . '<label for="group-exp-time">Local purchase time <span class="quiet-text">Optional</span></label><input id="group-exp-time" name="purchase_time" type="time" value="' . escape_html($values['purchase_time']) . '">'
-        . '<label for="group-exp-timezone">Purchase timezone <span class="quiet-text">Required with a time</span></label><select id="group-exp-timezone" name="purchase_timezone"><option value="">Choose a timezone</option>' . timezone_options($values['purchase_timezone']) . '</select>'
-        . '<label for="group-exp-amount">Amount</label><input id="group-exp-amount" name="amount" inputmode="decimal" value="' . escape_html($values['amount']) . '" required>'
-        . '<label for="group-exp-currency">Currency</label><select id="group-exp-currency" name="currency">' . currency_options($values['currency']) . '</select>'
-        . '<label for="group-exp-payer">Paid by</label><select id="group-exp-payer" name="payer_id">' . $payerOptions . '</select>'
-        . '<fieldset><legend>Expense participants</legend>' . $participantOptions . '</fieldset>'
-        . '<fieldset><legend>Split method</legend><label class="choice-label"><input type="radio" name="split_type" value="equal"' . ($values['split_type'] === 'equal' ? ' checked' : '') . '> Split equally</label><label class="choice-label"><input type="radio" name="split_type" value="custom"' . ($values['split_type'] === 'custom' ? ' checked' : '') . '> Enter custom shares</label><p class="quiet-text">Custom shares use this expense currency and must add up exactly to the total.</p></fieldset>'
-        . '<label for="group-exp-trip">Trip <span class="quiet-text">Optional</span></label><select id="group-exp-trip" name="trip_id">' . $tripOptions . '</select>'
-        . '<label for="group-exp-notes">Notes <span class="quiet-text">Optional</span></label><textarea id="group-exp-notes" name="notes">' . escape_html($values['notes']) . '</textarea>'
-        . '<label for="group-exp-card-amount">Card charge amount <span class="quiet-text">Optional</span></label><input id="group-exp-card-amount" name="card_charge_amount" inputmode="decimal" value="' . escape_html($values['card_charge_amount']) . '">'
-        . '<label for="group-exp-card-currency">Card charge currency</label><select id="group-exp-card-currency" name="card_charge_currency"><option value="">—</option>' . currency_options($values['card_charge_currency']) . '</select>'
-        . '<button type="submit">Save expense</button></form></section>';
+        . '<input type="hidden" name="csrf_token" value="' . $token . '">' . group_expense_fields('group-exp', $values, $payerOptions, $participantOptions, $tripOptions, 'Save expense') . '</form></section>';
     return app_page('Shared expenses', $account, $content);
 }
 
@@ -251,12 +257,8 @@ function group_expense_edit_page(array $account, array $expense, array $members,
     foreach ($trips as $trip) $tripOptions .= '<option value="' . (int) $trip['id'] . '"' . ((string) $trip['id'] === $values['trip_id'] ? ' selected' : '') . '>' . escape_html($trip['name']) . '</option>';
     $content = '<p><a href="/groups/' . $groupId . '/expenses">Back to shared expenses</a> · <a href="/group-expenses/' . $id . '/repeat">Repeat</a></p><h1>Edit ' . escape_html($expense['description']) . '</h1>' . $notice
         . '<form method="post" action="/group-expenses/' . $id . '" class="stacked-form"><input type="hidden" name="csrf_token" value="' . $token . '"><input type="hidden" name="revision" value="' . (int) $expense['revision'] . '">'
-        . '<label for="edit-description">Description</label><input id="edit-description" name="description" maxlength="255" value="' . escape_html($values['description']) . '" required>'
-        . '<label for="edit-date">Purchase date</label><input id="edit-date" name="purchase_date" type="date" value="' . escape_html($values['purchase_date']) . '" required>'
-        . '<label for="edit-time">Local purchase time</label><input id="edit-time" name="purchase_time" type="time" value="' . escape_html($values['purchase_time']) . '"><label for="edit-timezone">Purchase timezone</label><select id="edit-timezone" name="purchase_timezone"><option value="">Choose a timezone</option>' . timezone_options($values['purchase_timezone']) . '</select>'
-        . '<label for="edit-amount">Amount</label><input id="edit-amount" name="amount" value="' . escape_html($values['amount']) . '" required><label for="edit-currency">Currency</label><select id="edit-currency" name="currency">' . currency_options($values['currency']) . '</select>'
-        . '<label for="edit-payer">Paid by</label><select id="edit-payer" name="payer_id">' . $payerOptions . '</select><fieldset><legend>Expense participants</legend>' . $checks . '</fieldset><fieldset><legend>Split method</legend><label class="choice-label"><input type="radio" name="split_type" value="equal"' . ($values['split_type'] === 'equal' ? ' checked' : '') . '> Split equally</label><label class="choice-label"><input type="radio" name="split_type" value="custom"' . ($values['split_type'] === 'custom' ? ' checked' : '') . '> Enter custom shares</label><p class="quiet-text">Custom shares use this expense currency and must add up exactly to the total.</p></fieldset><label for="edit-trip">Trip</label><select id="edit-trip" name="trip_id">' . $tripOptions . '</select>'
-        . '<label for="edit-notes">Notes</label><textarea id="edit-notes" name="notes">' . escape_html($values['notes']) . '</textarea><label for="edit-card-amount">Card charge amount</label><input id="edit-card-amount" name="card_charge_amount" value="' . escape_html($values['card_charge_amount']) . '"><label for="edit-card-currency">Card charge currency</label><select id="edit-card-currency" name="card_charge_currency"><option value="">—</option>' . currency_options($values['card_charge_currency']) . '</select><button type="submit">Save changes</button></form>'
+        . group_expense_fields('edit', $values, $payerOptions, $checks, $tripOptions, 'Save changes')
+        . '</form>'
         . '<form method="post" action="/group-expenses/' . $id . '"><input type="hidden" name="csrf_token" value="' . $token . '"><input type="hidden" name="revision" value="' . (int) $expense['revision'] . '"><input type="hidden" name="action" value="delete"><button type="submit">Delete expense</button></form>';
     return app_page('Edit shared expense', $account, $content);
 }
@@ -482,7 +484,7 @@ HTML;
         $token = escape_html(csrf_token());
         $itineraryRows .= '<li><div><a href="/itinerary-items/' . (int) $item['id'] . '">' . escape_html($item['title']) . '</a>'
             . '<p class="quiet-text">' . escape_html($date . $times) . ' · ' . escape_html($item['effective_timezone']) . '</p>' . $detailText . '</div>'
-            . '<form method="post" action="/itinerary-items/' . (int) $item['id'] . '/check" class="inline-form"><input type="hidden" name="csrf_token" value="' . $token . '"><input type="hidden" name="checked" value="0"><label class="choice-label"><input type="checkbox" name="checked" value="1"' . $checked . '> Done</label><button type="submit">Save checkmark</button></form></li>';
+            . '<form method="post" action="/itinerary-items/' . (int) $item['id'] . '/check" class="inline-form"><input type="hidden" name="csrf_token" value="' . $token . '"><input type="hidden" name="checked" value="0"><label class="choice-label"><input type="checkbox" name="checked" value="1" aria-label="Done: ' . escape_html($item['title']) . '"' . $checked . '> Done</label><button type="submit">Save checkmark</button></form></li>';
     }
     if ($itineraryRows === '') $itineraryRows = '<li>No itinerary items yet.</li>';
     $fromFilter = escape_html((string) ($filters['from'] ?? ''));

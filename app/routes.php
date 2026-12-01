@@ -651,29 +651,11 @@ function login_page(bool $failed): string
 {
     $message = $failed ? '<p class="form-error" role="alert">Sign-in failed. Check your details or try again later.</p>' : '';
     $token = escape_html(csrf_token());
-    return <<<HTML
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Sign in · TripSplit</title>
-</head>
-<body>
-    <main>
-        <h1>Sign in to TripSplit</h1>
-        {$message}
-        <form method="post" action="/login">
-            <input type="hidden" name="csrf_token" value="{$token}">
-            <p><label for="username">Username</label><br><input id="username" name="username" autocomplete="username" maxlength="64" required></p>
-            <p><label for="password">Password</label><br><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required></p>
-            <button type="submit">Sign in</button>
-        </form>
-        <p><a href="/signup">Create an account</a></p>
-    </main>
-</body>
-</html>
-HTML;
+    return public_page('Sign in', '<h1>Sign in to TripSplit</h1>' . $message
+        . '<form method="post" action="/login" class="stacked-form"><input type="hidden" name="csrf_token" value="' . $token . '">'
+        . '<label for="username">Username</label><input id="username" name="username" autocomplete="username" maxlength="64" required>'
+        . '<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>'
+        . '<button type="submit">Sign in</button></form><p><a href="/signup">Create an account</a></p>');
 }
 
 function dashboard_page(array $account): string
