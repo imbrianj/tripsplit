@@ -1,0 +1,15 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Installed dependencies and local outputs
+/vendor/
+/node_modules/
+/coverage/
+/test-results/
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
