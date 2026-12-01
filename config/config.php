@@ -8,6 +8,7 @@ return [
     'debug' => filter_var(getenv('APP_DEBUG') ?: '0', FILTER_VALIDATE_BOOLEAN),
     'key' => getenv('APP_KEY') ?: '',
     'base_url' => rtrim(getenv('APP_URL') ?: '', '/'),
+    'mail_from' => getenv('MAIL_FROM') ?: '',
     'cookie_secure' => filter_var(
         getenv('APP_COOKIE_SECURE') ?: ($environment === 'production' ? '1' : '0'),
         FILTER_VALIDATE_BOOLEAN,

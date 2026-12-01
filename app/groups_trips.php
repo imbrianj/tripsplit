@@ -84,12 +84,14 @@ function add_group_member(PDO $pdo, int $actorId, int $groupId, string $username
     if ($username === '') {
         throw new InvalidArgumentException('Enter an existing account username.');
     }
-    $statement = $pdo->prepare('SELECT id FROM accounts WHERE username = ?');
+    $statement = $pdo->prepare('SELECT id, email_verified_at FROM accounts WHERE username = ?');
     $statement->execute([$username]);
-    $memberId = $statement->fetchColumn();
-    if ($memberId === false) {
+    $memberAccount = $statement->fetch();
+    if (!$memberAccount) {
         throw new InvalidArgumentException('That account does not exist.');
     }
+    if ($memberAccount['email_verified_at'] === null) throw new InvalidArgumentException('That account must verify its email before joining a group.');
+    $memberId = (int) $memberAccount['id'];
     try {
         $statement = $pdo->prepare('SELECT removed_at FROM group_memberships WHERE group_id = ? AND account_id = ?');
         $statement->execute([$groupId, (int) $memberId]);

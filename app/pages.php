@@ -1,6 +1,20 @@
 <?php
 declare(strict_types=1);
 
+function conversion_summary_row(?array $conversion): string
+{
+    if ($conversion === null) return '';
+    if (($conversion['status'] ?? '') === 'unavailable') return '<li>Converted total unavailable; native-currency totals are shown.</li>';
+    if (($conversion['status'] ?? '') !== 'ok') return '';
+    $currency = (string) $conversion['currency'];
+    $amount = money_format_minor((int) $conversion['amount_minor'], $currency);
+    $dates = $conversion['dates'] ?? [];
+    if ($dates === []) return '<li>Converted total ' . escape_html($currency) . ' ' . escape_html($amount) . ' · all expenses are already in this currency.</li>';
+    $source = ($conversion['cached'] ?? false) ? 'Cached ' : '';
+    $rateNote = $source . escape_html((string) $conversion['provider']) . ' reference rates · effective ' . escape_html(implode(', ', $dates));
+    return '<li>Converted total ' . escape_html($currency) . ' ' . escape_html($amount) . ' · ' . $rateNote . '</li>';
+}
+
 function app_page(string $title, array $account, string $content): string
 {
     $safeTitle = escape_html($title);
@@ -14,6 +28,7 @@ function app_page(string $title, array $account, string $content): string
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{$safeTitle} · TripSplit</title>
     <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
 </head>
 <body>
     <header class="site-header">
@@ -34,6 +49,7 @@ function app_page(string $title, array $account, string $content): string
     <main class="page-content">
         {$content}
     </main>
+    <p id="network-status" class="network-status" role="status" aria-live="polite" hidden></p>
 </body>
 </html>
 HTML;
@@ -73,7 +89,7 @@ HTML;
     return app_page('Groups', $account, $content);
 }
 
-function group_expenses_page(array $account, array $group, array $rows, array $members, array $trips, ?string $error = null, array $settlement = [], array $payments = [], array $paymentMembers = [], ?array $values = null, array $filters = []): string
+function group_expenses_page(array $account, array $group, array $rows, array $members, array $trips, ?string $error = null, array $settlement = [], array $payments = [], array $paymentMembers = [], ?array $values = null, array $filters = [], ?array $conversion = null): string
 {
     $groupId = (int) $group['id'];
     $notice = $error === null ? '' : '<p class="form-error" role="alert">' . escape_html($error) . '</p>';
@@ -102,6 +118,7 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
     }
     $summaryRows = '';
     foreach ($totals as $currency => $total) $summaryRows .= '<li>Group spending ' . escape_html($currency) . ' ' . escape_html(money_format_minor($total, $currency)) . '</li>';
+    $summaryRows .= conversion_summary_row($conversion);
     foreach (array_unique(array_merge(array_keys($paid), array_keys($allocated))) as $currency) {
         foreach (array_unique(array_merge(array_keys($paid[$currency] ?? []), array_keys($allocated[$currency] ?? []))) as $memberId) {
             $name = escape_html($accountNames[$memberId] ?? 'Former member');
@@ -114,6 +131,7 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
     $fromFilter = escape_html((string) ($filters['from'] ?? ''));
     $toFilter = escape_html((string) ($filters['to'] ?? ''));
     $currencyFilter = currency_options((string) ($filters['currency'] ?? ''), false);
+    $conversionCurrencies = currency_options((string) ($filters['convert_to'] ?? ''), false);
     $filterAction = '/groups/' . $groupId . '/expenses';
     $exportQuery = http_build_query(array_filter($filters, static fn (mixed $value): bool => $value !== ''));
     $exportUrl = '/groups/' . $groupId . '/expenses.csv' . ($exportQuery === '' ? '' : '?' . $exportQuery);
@@ -151,6 +169,8 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
         $username = escape_html($member['username']);
         $payerOptions .= '<option value="' . $id . '"' . ((string) $id === $values['payer_id'] ? ' selected' : '') . '>' . $username . '</option>';
         $participantOptions .= '<label class="choice-label"><input type="checkbox" name="participants[]" value="' . $id . '"' . (in_array((string) $id, array_map('strval', $values['participants']), true) ? ' checked' : '') . '> ' . $username . '</label>';
+        $shareValue = escape_html((string) ($values['shares'][$id] ?? ''));
+        $participantOptions .= '<label for="group-share-' . $id . '">' . $username . ' share <span class="quiet-text">Custom split only</span></label><input id="group-share-' . $id . '" name="shares[' . $id . ']" inputmode="decimal" value="' . $shareValue . '">';
     }
     $paymentOptions = '';
     foreach ($paymentMembers === [] ? $members : $paymentMembers as $member) {
@@ -161,7 +181,7 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
     foreach ($trips as $trip) $tripOptions .= '<option value="' . (int) $trip['id'] . '"' . ((string) $trip['id'] === $values['trip_id'] ? ' selected' : '') . '>' . escape_html($trip['name']) . '</option>';
     $guestLink = (int) $group['owner_id'] === (int) $account['id'] ? ' · <a href="/groups/' . $groupId . '/guest-link">Guest settlement link</a>' : '';
     $content = '<p><a href="/groups">All groups</a> · <a href="/groups/' . $groupId . '/activity">Activity history</a> · <a href="' . escape_html($exportUrl) . '">Export CSV</a>' . $guestLink . '</p><h1>' . escape_html($group['name']) . ' · Shared expenses</h1>' . $notice
-        . '<form method="get" action="' . $filterAction . '" class="filter-form"><label for="group-filter-from">From</label><input id="group-filter-from" type="date" name="from" value="' . $fromFilter . '"><label for="group-filter-to">Through</label><input id="group-filter-to" type="date" name="to" value="' . $toFilter . '"><label for="group-filter-currency">Currency</label><select id="group-filter-currency" name="currency"><option value="">All currencies</option>' . $currencyFilter . '</select><button type="submit">Filter</button><a href="' . $filterAction . '">Clear</a></form>'
+        . '<form method="get" action="' . $filterAction . '" class="filter-form"><label for="group-filter-from">From</label><input id="group-filter-from" type="date" name="from" value="' . $fromFilter . '"><label for="group-filter-to">Through</label><input id="group-filter-to" type="date" name="to" value="' . $toFilter . '"><label for="group-filter-currency">Currency</label><select id="group-filter-currency" name="currency"><option value="">All currencies</option>' . $currencyFilter . '</select><label for="group-convert-to">Convert totals to</label><select id="group-convert-to" name="convert_to"><option value="">Native totals only</option>' . $conversionCurrencies . '</select><button type="submit">Filter</button><a href="' . $filterAction . '">Clear</a></form>'
         . '<section class="content-section"><h2>Ledger</h2><ul class="record-list">' . $items . '</ul></section>'
         . '<section class="content-section"><h2>Spending summary</h2><ul class="record-list">' . $summaryRows . '</ul></section>'
         . '<section class="content-section"><h2>Group balances</h2><ul class="record-list">' . $balanceRows . '</ul><h3>Suggested repayments</h3><ul class="record-list">' . $suggestions . '</ul></section>'
@@ -176,7 +196,8 @@ function group_expenses_page(array $account, array $group, array $rows, array $m
         . '<label for="group-exp-amount">Amount</label><input id="group-exp-amount" name="amount" inputmode="decimal" value="' . escape_html($values['amount']) . '" required>'
         . '<label for="group-exp-currency">Currency</label><select id="group-exp-currency" name="currency">' . currency_options($values['currency']) . '</select>'
         . '<label for="group-exp-payer">Paid by</label><select id="group-exp-payer" name="payer_id">' . $payerOptions . '</select>'
-        . '<fieldset><legend>Split equally with</legend>' . $participantOptions . '</fieldset>'
+        . '<fieldset><legend>Expense participants</legend>' . $participantOptions . '</fieldset>'
+        . '<fieldset><legend>Split method</legend><label class="choice-label"><input type="radio" name="split_type" value="equal"' . ($values['split_type'] === 'equal' ? ' checked' : '') . '> Split equally</label><label class="choice-label"><input type="radio" name="split_type" value="custom"' . ($values['split_type'] === 'custom' ? ' checked' : '') . '> Enter custom shares</label><p class="quiet-text">Custom shares use this expense currency and must add up exactly to the total.</p></fieldset>'
         . '<label for="group-exp-trip">Trip <span class="quiet-text">Optional</span></label><select id="group-exp-trip" name="trip_id">' . $tripOptions . '</select>'
         . '<label for="group-exp-notes">Notes <span class="quiet-text">Optional</span></label><textarea id="group-exp-notes" name="notes">' . escape_html($values['notes']) . '</textarea>'
         . '<label for="group-exp-card-amount">Card charge amount <span class="quiet-text">Optional</span></label><input id="group-exp-card-amount" name="card_charge_amount" inputmode="decimal" value="' . escape_html($values['card_charge_amount']) . '">'
@@ -190,7 +211,7 @@ function group_expense_edit_page(array $account, array $expense, array $members,
     $token = escape_html(csrf_token());
     $id = (int) $expense['id'];
     $groupId = (int) $expense['group_id'];
-    $values = array_merge(expense_form_values_from_record($expense), expense_form_values($submitted));
+    $values = $submitted === null ? expense_form_values_from_record($expense) : array_merge(expense_form_values_from_record($expense), expense_form_values($submitted));
     if ($submitted !== null) {
         $values = array_merge($values, [
             'description' => is_string($submitted['description'] ?? null) ? $submitted['description'] : '',
@@ -216,11 +237,14 @@ function group_expense_edit_page(array $account, array $expense, array $members,
         $payerOptions .= '<option value="' . $memberId . '"' . ($memberId === $selectedPayer ? ' selected' : '') . '>' . $name . '</option>';
         $postedParticipants = $submitted['participants'] ?? $selected;
         $checks .= '<label class="choice-label"><input type="checkbox" name="participants[]" value="' . $memberId . '"' . (in_array((string) $memberId, array_map('strval', (array) $postedParticipants), true) ? ' checked' : '') . '> ' . $name . '</label>';
+        $shareValue = escape_html((string) ($values['shares'][$memberId] ?? ''));
+        $checks .= '<label for="edit-share-' . $memberId . '">' . $name . ' share <span class="quiet-text">Custom split only</span></label><input id="edit-share-' . $memberId . '" name="shares[' . $memberId . ']" inputmode="decimal" value="' . $shareValue . '">';
     }
     foreach ($expense['participants'] as $participant) {
         $formerId = (int) $participant['account_id'];
         if (!in_array($formerId, $currentMemberIds, true)) {
-            $checks .= '<input type="hidden" name="participants[]" value="' . $formerId . '"><span class="quiet-text">' . escape_html($participant['username']) . ' (former member, retained)</span>';
+            $formerShare = escape_html(money_format_minor((int) $participant['share_minor'], (string) $expense['currency']));
+            $checks .= '<input type="hidden" name="participants[]" value="' . $formerId . '"><input type="hidden" name="shares[' . $formerId . ']" value="' . $formerShare . '"><span class="quiet-text">' . escape_html($participant['username']) . ' (former member, retained)</span>';
         }
     }
     $tripOptions = '<option value="">No trip</option>';
@@ -231,7 +255,7 @@ function group_expense_edit_page(array $account, array $expense, array $members,
         . '<label for="edit-date">Purchase date</label><input id="edit-date" name="purchase_date" type="date" value="' . escape_html($values['purchase_date']) . '" required>'
         . '<label for="edit-time">Local purchase time</label><input id="edit-time" name="purchase_time" type="time" value="' . escape_html($values['purchase_time']) . '"><label for="edit-timezone">Purchase timezone</label><select id="edit-timezone" name="purchase_timezone"><option value="">Choose a timezone</option>' . timezone_options($values['purchase_timezone']) . '</select>'
         . '<label for="edit-amount">Amount</label><input id="edit-amount" name="amount" value="' . escape_html($values['amount']) . '" required><label for="edit-currency">Currency</label><select id="edit-currency" name="currency">' . currency_options($values['currency']) . '</select>'
-        . '<label for="edit-payer">Paid by</label><select id="edit-payer" name="payer_id">' . $payerOptions . '</select><fieldset><legend>Split equally with</legend>' . $checks . '</fieldset><label for="edit-trip">Trip</label><select id="edit-trip" name="trip_id">' . $tripOptions . '</select>'
+        . '<label for="edit-payer">Paid by</label><select id="edit-payer" name="payer_id">' . $payerOptions . '</select><fieldset><legend>Expense participants</legend>' . $checks . '</fieldset><fieldset><legend>Split method</legend><label class="choice-label"><input type="radio" name="split_type" value="equal"' . ($values['split_type'] === 'equal' ? ' checked' : '') . '> Split equally</label><label class="choice-label"><input type="radio" name="split_type" value="custom"' . ($values['split_type'] === 'custom' ? ' checked' : '') . '> Enter custom shares</label><p class="quiet-text">Custom shares use this expense currency and must add up exactly to the total.</p></fieldset><label for="edit-trip">Trip</label><select id="edit-trip" name="trip_id">' . $tripOptions . '</select>'
         . '<label for="edit-notes">Notes</label><textarea id="edit-notes" name="notes">' . escape_html($values['notes']) . '</textarea><label for="edit-card-amount">Card charge amount</label><input id="edit-card-amount" name="card_charge_amount" value="' . escape_html($values['card_charge_amount']) . '"><label for="edit-card-currency">Card charge currency</label><select id="edit-card-currency" name="card_charge_currency"><option value="">—</option>' . currency_options($values['card_charge_currency']) . '</select><button type="submit">Save changes</button></form>'
         . '<form method="post" action="/group-expenses/' . $id . '"><input type="hidden" name="csrf_token" value="' . $token . '"><input type="hidden" name="revision" value="' . (int) $expense['revision'] . '"><input type="hidden" name="action" value="delete"><button type="submit">Delete expense</button></form>';
     return app_page('Edit shared expense', $account, $content);
@@ -271,7 +295,7 @@ function group_payment_edit_page(array $account, array $payment, array $members,
     return app_page('Recorded payment', $account, $content);
 }
 
-function group_members_page(array $account, array $group, array $members, ?string $error = null): string
+function group_members_page(array $account, array $group, array $members, ?string $error = null, array $invitations = []): string
 {
     $groupId = (int) $group['id'];
     $groupName = escape_html($group['name']);
@@ -309,6 +333,17 @@ function group_members_page(array $account, array $group, array $members, ?strin
     </form>
 </section>
 HTML;
+        $inviteRows = '';
+        foreach ($invitations as $invitation) {
+            $email = escape_html($invitation['email']);
+            $inviteId = (int) $invitation['id'];
+            $expires = escape_html($invitation['expires_at']);
+            $inviteToken = escape_html(csrf_token());
+            $inviteRows .= '<li><span>' . $email . ' · expires ' . $expires . '</span><form method="post" action="/groups/' . $groupId . '/members" class="inline-form"><input type="hidden" name="csrf_token" value="' . $inviteToken . '"><input type="hidden" name="action" value="revoke-invitation"><input type="hidden" name="invitation_id" value="' . $inviteId . '"><button type="submit">Revoke</button></form></li>';
+        }
+        $invitationSection = '<section class="content-section" aria-labelledby="invite-member-heading"><h2 id="invite-member-heading">Invite by email</h2><form method="post" action="/groups/' . $groupId . '/members" class="stacked-form"><input type="hidden" name="csrf_token" value="' . escape_html(csrf_token()) . '"><input type="hidden" name="action" value="invite"><label for="invite-email">Email address</label><input id="invite-email" name="email" type="email" maxlength="254" required><p class="quiet-text">The invitation expires in 7 days. The recipient must verify this email and sign in before accepting.</p><button type="submit">Send invitation</button></form><h3>Pending invitations</h3><ul class="record-list">' . ($inviteRows ?: '<li>No pending invitations.</li>') . '</ul></section>';
+    } else {
+        $invitationSection = '';
     }
     $content = <<<HTML
 <p><a href="/groups">All groups</a></p>
@@ -319,6 +354,7 @@ HTML;
     <ul class="record-list member-list">{$items}</ul>
 </section>
 {$manageForm}
+{$invitationSection}
 HTML;
     return app_page($groupName, $account, $content);
 }
@@ -382,7 +418,7 @@ HTML;
     return app_page('Trips', $account, $content);
 }
 
-function trip_page(array $account, array $trip, ?string $error = null, array $tripExpenses = [], array $filters = [], array $itineraryItems = []): string
+function trip_page(array $account, array $trip, ?string $error = null, array $tripExpenses = [], array $filters = [], array $itineraryItems = [], ?array $conversion = null): string
 {
     $tripId = (int) $trip['id'];
     $name = escape_html($trip['name']);
@@ -431,6 +467,7 @@ HTML;
     if ($spendingItems === '') $spendingItems = '<li>No expenses tagged to this trip.</li>';
     $totalItems = '';
     foreach ($spendingTotals as $currency => $minor) $totalItems .= '<li>' . escape_html($currency) . ' ' . escape_html(money_format_minor($minor, $currency)) . '</li>';
+    $totalItems .= conversion_summary_row($conversion);
     if ($totalItems === '') $totalItems = '<li>No spending in this view.</li>';
     $itineraryRows = '';
     foreach ($itineraryItems as $item) {
@@ -451,6 +488,7 @@ HTML;
     $fromFilter = escape_html((string) ($filters['from'] ?? ''));
     $toFilter = escape_html((string) ($filters['to'] ?? ''));
     $currencyFilter = currency_options((string) ($filters['currency'] ?? ''), false);
+    $conversionCurrencies = currency_options((string) ($filters['convert_to'] ?? ''), false);
     $exportQuery = http_build_query(array_filter($filters, static fn (mixed $value): bool => $value !== ''));
     $exportUrl = '/trips/' . $tripId . '/expenses.csv' . ($exportQuery === '' ? '' : '?' . $exportQuery);
     $content = <<<HTML
@@ -462,7 +500,7 @@ HTML;
 {$form}
 <section class="content-section" aria-labelledby="trip-spending-heading">
     <h2 id="trip-spending-heading">Trip spending</h2>
-    <form method="get" action="/trips/{$tripId}" class="filter-form"><label for="trip-filter-from">From</label><input id="trip-filter-from" type="date" name="from" value="{$fromFilter}"><label for="trip-filter-to">Through</label><input id="trip-filter-to" type="date" name="to" value="{$toFilter}"><label for="trip-filter-currency">Currency</label><select id="trip-filter-currency" name="currency"><option value="">All currencies</option>{$currencyFilter}</select><button type="submit">Filter</button><a href="/trips/{$tripId}">Clear</a></form>
+    <form method="get" action="/trips/{$tripId}" class="filter-form"><label for="trip-filter-from">From</label><input id="trip-filter-from" type="date" name="from" value="{$fromFilter}"><label for="trip-filter-to">Through</label><input id="trip-filter-to" type="date" name="to" value="{$toFilter}"><label for="trip-filter-currency">Currency</label><select id="trip-filter-currency" name="currency"><option value="">All currencies</option>{$currencyFilter}</select><label for="trip-convert-to">Convert totals to</label><select id="trip-convert-to" name="convert_to"><option value="">Native totals only</option>{$conversionCurrencies}</select><button type="submit">Filter</button><a href="/trips/{$tripId}">Clear</a></form>
     <ul class="record-list">{$spendingItems}</ul>
     <h3>Trip totals</h3><ul class="record-list">{$totalItems}</ul>
 </section>
@@ -538,6 +576,7 @@ function trip_date_summary(array $trip): string
 function expense_form_values(?array $input = null): array
 {
     $input ??= [];
+    $splitType = is_string($input['split_type'] ?? null) && in_array($input['split_type'], ['equal', 'custom'], true) ? $input['split_type'] : 'equal';
     return [
         'description' => is_string($input['description'] ?? null) ? $input['description'] : '',
         'purchase_date' => is_string($input['purchase_date'] ?? null) ? $input['purchase_date'] : date('Y-m-d'),
@@ -549,6 +588,8 @@ function expense_form_values(?array $input = null): array
         'trip_id' => is_string($input['trip_id'] ?? null) ? $input['trip_id'] : '',
         'card_charge_amount' => is_string($input['card_charge_amount'] ?? null) ? $input['card_charge_amount'] : '',
         'card_charge_currency' => is_string($input['card_charge_currency'] ?? null) ? $input['card_charge_currency'] : '',
+        'split_type' => $splitType,
+        'shares' => is_array($input['shares'] ?? null) ? $input['shares'] : [],
     ];
 }
 
@@ -567,10 +608,15 @@ function expense_form_values_from_record(array $expense): array
             ? ''
             : money_format_minor((int) $expense['card_charge_minor'], (string) $expense['card_charge_currency']),
         'card_charge_currency' => (string) ($expense['card_charge_currency'] ?? ''),
+        'split_type' => (string) ($expense['split_type'] ?? 'equal'),
+        'shares' => array_reduce($expense['participants'] ?? [], static function (array $shares, array $participant) use ($expense): array {
+            $shares[(int) $participant['account_id']] = money_format_minor((int) $participant['share_minor'], (string) $expense['currency']);
+            return $shares;
+        }, []),
     ];
 }
 
-function personal_expenses_page(array $account, array $expenses, array $trips, ?string $error = null, ?array $values = null, bool $isDraft = false, array $filters = []): string
+function personal_expenses_page(array $account, array $expenses, array $trips, ?string $error = null, ?array $values = null, bool $isDraft = false, array $filters = [], ?array $conversion = null): string
 {
     $notice = $error === null ? '' : '<p class="form-error" role="alert">' . escape_html($error) . '</p>';
     $items = '';
@@ -589,10 +635,12 @@ function personal_expenses_page(array $account, array $expenses, array $trips, ?
     foreach ($expenses as $expense) $totals[$expense['currency']] = money_add($totals[$expense['currency']] ?? 0, (int) $expense['amount_minor']);
     $totalRows = '';
     foreach ($totals as $currency => $amount) $totalRows .= '<li>' . escape_html($currency) . ' ' . escape_html(money_format_minor($amount, $currency)) . '</li>';
+    $totalRows .= conversion_summary_row($conversion);
     if ($totalRows === '') $totalRows = '<li>No spending in this view.</li>';
     $fromFilter = escape_html((string) ($filters['from'] ?? ''));
     $toFilter = escape_html((string) ($filters['to'] ?? ''));
     $currencyFilter = currency_options((string) ($filters['currency'] ?? ''), false);
+    $conversionCurrencies = currency_options((string) ($filters['convert_to'] ?? ''), false);
     $exportQuery = http_build_query(array_filter($filters, static fn (mixed $value): bool => $value !== ''));
     $exportUrl = '/expenses.csv' . ($exportQuery === '' ? '' : '?' . $exportQuery);
     $form = personal_expense_form('/expenses', $values ?? expense_form_values(), $trips, null, false);
@@ -600,7 +648,7 @@ function personal_expenses_page(array $account, array $expenses, array $trips, ?
     $content = <<<HTML
 <h1>Personal expenses</h1>
 <p><a href="/activity/personal">Activity history</a> · <a href="{$exportUrl}">Export CSV</a></p>
-<form method="get" action="/expenses" class="filter-form"><label for="personal-filter-from">From</label><input id="personal-filter-from" type="date" name="from" value="{$fromFilter}"><label for="personal-filter-to">Through</label><input id="personal-filter-to" type="date" name="to" value="{$toFilter}"><label for="personal-filter-currency">Currency</label><select id="personal-filter-currency" name="currency"><option value="">All currencies</option>{$currencyFilter}</select><button type="submit">Filter</button><a href="/expenses">Clear</a></form>
+<form method="get" action="/expenses" class="filter-form"><label for="personal-filter-from">From</label><input id="personal-filter-from" type="date" name="from" value="{$fromFilter}"><label for="personal-filter-to">Through</label><input id="personal-filter-to" type="date" name="to" value="{$toFilter}"><label for="personal-filter-currency">Currency</label><select id="personal-filter-currency" name="currency"><option value="">All currencies</option>{$currencyFilter}</select><label for="personal-convert-to">Convert totals to</label><select id="personal-convert-to" name="convert_to"><option value="">Native totals only</option>{$conversionCurrencies}</select><button type="submit">Filter</button><a href="/expenses">Clear</a></form>
 {$notice}
 <section class="content-section" aria-labelledby="expense-list-heading">
     <h2 id="expense-list-heading">Your private ledger</h2>

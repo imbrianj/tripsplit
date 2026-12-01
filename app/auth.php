@@ -82,13 +82,13 @@ function authenticate(PDO $pdo, array $config, string $username, string $passwor
         return false;
     }
 
-    $statement = $pdo->prepare('SELECT id, password_hash, auth_version FROM accounts WHERE username = ?');
+    $statement = $pdo->prepare('SELECT id, password_hash, auth_version, email_verified_at FROM accounts WHERE username = ?');
     $statement->execute([strtolower(trim($username))]);
     $account = $statement->fetch();
     $dummyHash = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
     $passwordMatches = password_verify(substr($password, 0, 1024), $account['password_hash'] ?? $dummyHash);
 
-    if ($account && strlen($username) <= 64 && strlen($password) <= 1024 && $passwordMatches) {
+    if ($account && $account['email_verified_at'] !== null && strlen($username) <= 64 && strlen($password) <= 1024 && $passwordMatches) {
         $statement = $pdo->prepare('DELETE FROM login_attempts WHERE throttle_key = ?');
         $statement->execute([$key]);
         session_regenerate_id(true);

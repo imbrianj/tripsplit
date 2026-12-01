@@ -44,6 +44,9 @@ try {
     require_once $root . '/app/view.php';
     require_once $root . '/app/routes.php';
     require_once $root . '/app/account_admin.php';
+    require_once $root . '/app/accounts.php';
+    require_once $root . '/app/invitations.php';
+    require_once $root . '/app/fx.php';
     require_once $root . '/app/database.php';
     require_once $root . '/app/groups_trips.php';
     require_once $root . '/app/pages.php';
@@ -65,6 +68,11 @@ try {
     $assert(money_format_minor(1001, 'USD') === '10.01', 'Minor units format without floating-point arithmetic.');
     $assert(money_format_minor(250, 'JPY') === '250', 'Zero-precision currency formats without a decimal point.');
     $assert(money_format_minor(1235, 'KWD') === '1.235', 'Three-precision currency formats exactly.');
+    $assert(fx_convert_minor(1001, 'USD', 'MXN', '17.1234') === 17141, 'FX conversion rounds converted USD cents to integer MXN minor units.');
+    $assert(fx_convert_minor(1, 'USD', 'JPY', '150') === 2, 'FX conversion rounds half a JPY unit upward.');
+    $assert(fx_convert_minor(1235, 'KWD', 'AUD', '1.5') === 185, 'FX conversion respects three-decimal source currencies.');
+    $assert(fx_rate_from_payload('[{"date":"2026-12-01","base":"USD","quote":"JPY","rate":1.25e2}]', 'USD', 'JPY', '2026-12-01') === '125', 'FX provider decimals are read from their exact JSON representation.');
+    $assertThrows(static fn () => fx_convert_minor(100, 'USD', 'EUR', '0.0000000000001'), InvalidArgumentException::class, 'FX rates reject unsupported decimal precision.');
     $assertThrows(static fn () => money_parse_amount('1.001', 'USD'), InvalidArgumentException::class, 'Amounts reject precision beyond the currency scale.');
     $assertThrows(static fn () => money_parse_amount('1.0', 'JPY'), InvalidArgumentException::class, 'Zero-precision currencies reject decimal input.');
     $assertThrows(static fn () => money_parse_amount('0.00', 'USD'), InvalidArgumentException::class, 'Zero amounts are rejected.');
@@ -143,7 +151,7 @@ try {
             'password' => getenv('TEST_DB_PASSWORD') ?: '',
         ];
         $pdo = database_connection($testConfig);
-        foreach (['guest_settlement_links', 'itinerary_checks', 'itinerary_items', 'payment_activity', 'group_payments', 'expense_activity', 'expense_participants', 'expenses', 'trips', 'group_memberships', '`groups`', 'login_attempts', 'accounts'] as $table) {
+        foreach (['guest_settlement_links', 'itinerary_checks', 'itinerary_items', 'payment_activity', 'group_payments', 'expense_activity', 'expense_participants', 'expenses', 'trips', 'fx_rate_cache', 'group_invitations', 'group_memberships', '`groups`', 'email_verification_tokens', 'login_attempts', 'accounts'] as $table) {
             $pdo->exec('DROP TABLE IF EXISTS ' . $table);
         }
         foreach (explode(';', file_get_contents($root . '/database/schema.sql')) as $statement) {
@@ -155,12 +163,15 @@ try {
         $pdo = new PDO('sqlite:' . $fixtureDirectory . '/test.sqlite');
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $pdo->exec('PRAGMA foreign_keys = ON');
-        $pdo->exec('CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, auth_version INTEGER NOT NULL DEFAULT 1)');
+        $pdo->exec('CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, email_verified_at TEXT, password_hash TEXT NOT NULL, auth_version INTEGER NOT NULL DEFAULT 1)');
+        $pdo->exec('CREATE TABLE email_verification_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, token_digest TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL)');
         $pdo->exec('CREATE TABLE login_attempts (throttle_key TEXT PRIMARY KEY, failure_count INTEGER NOT NULL, window_started_at INTEGER NOT NULL, locked_until INTEGER NULL)');
         $pdo->exec('CREATE TABLE `groups` (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner_id INTEGER NOT NULL REFERENCES accounts(id), created_at TEXT DEFAULT CURRENT_TIMESTAMP)');
         $pdo->exec('CREATE TABLE group_memberships (group_id INTEGER NOT NULL REFERENCES `groups`(id) ON DELETE CASCADE, account_id INTEGER NOT NULL REFERENCES accounts(id), added_at TEXT DEFAULT CURRENT_TIMESTAMP, removed_at TEXT NULL, PRIMARY KEY(group_id, account_id))');
+        $pdo->exec('CREATE TABLE group_invitations (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL REFERENCES `groups`(id) ON DELETE CASCADE, created_by INTEGER NOT NULL REFERENCES accounts(id), email TEXT NOT NULL, token_digest TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, revoked_at TEXT, accepted_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)');
+        $pdo->exec('CREATE TABLE fx_rate_cache (base_currency TEXT NOT NULL, quote_currency TEXT NOT NULL, effective_date TEXT NOT NULL, rate_decimal TEXT NOT NULL, fetched_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(base_currency, quote_currency), CHECK(base_currency <> quote_currency))');
         $pdo->exec('CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner_id INTEGER NOT NULL REFERENCES accounts(id), created_by INTEGER NOT NULL REFERENCES accounts(id), group_id INTEGER NULL REFERENCES `groups`(id), starts_on TEXT, ends_on TEXT, timezone TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, CHECK(starts_on IS NULL OR ends_on IS NULL OR starts_on <= ends_on))');
-        $pdo->exec('CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NULL REFERENCES accounts(id), group_id INTEGER NULL REFERENCES `groups`(id), created_by INTEGER NOT NULL REFERENCES accounts(id), payer_id INTEGER NULL REFERENCES accounts(id), trip_id INTEGER NULL REFERENCES trips(id), description TEXT NOT NULL, purchase_date TEXT NOT NULL, purchase_time TEXT NULL, purchase_timezone TEXT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL, notes TEXT NULL, card_charge_minor INTEGER NULL, card_charge_currency TEXT NULL, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, CHECK((owner_id IS NULL) <> (group_id IS NULL)), CHECK((purchase_time IS NULL) = (purchase_timezone IS NULL)), CHECK((card_charge_minor IS NULL) = (card_charge_currency IS NULL)), CHECK(amount_minor > 0), CHECK(card_charge_minor IS NULL OR card_charge_minor > 0), CHECK(revision > 0))');
+        $pdo->exec('CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NULL REFERENCES accounts(id), group_id INTEGER NULL REFERENCES `groups`(id), created_by INTEGER NOT NULL REFERENCES accounts(id), payer_id INTEGER NULL REFERENCES accounts(id), trip_id INTEGER NULL REFERENCES trips(id), description TEXT NOT NULL, purchase_date TEXT NOT NULL, purchase_time TEXT NULL, purchase_timezone TEXT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL, split_type TEXT NOT NULL DEFAULT "equal", notes TEXT NULL, card_charge_minor INTEGER NULL, card_charge_currency TEXT NULL, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, CHECK((owner_id IS NULL) <> (group_id IS NULL)), CHECK((purchase_time IS NULL) = (purchase_timezone IS NULL)), CHECK((card_charge_minor IS NULL) = (card_charge_currency IS NULL)), CHECK(amount_minor > 0), CHECK(card_charge_minor IS NULL OR card_charge_minor > 0), CHECK(revision > 0))');
         $pdo->exec('CREATE TABLE expense_participants (expense_id INTEGER NOT NULL REFERENCES expenses(id) ON DELETE CASCADE, account_id INTEGER NOT NULL REFERENCES accounts(id), share_minor INTEGER NOT NULL CHECK(share_minor > 0), PRIMARY KEY(expense_id, account_id))');
         $pdo->exec('CREATE TABLE expense_activity (id INTEGER PRIMARY KEY AUTOINCREMENT, expense_id INTEGER NOT NULL, actor_id INTEGER NOT NULL REFERENCES accounts(id), owner_id INTEGER NULL REFERENCES accounts(id), group_id INTEGER NULL REFERENCES `groups`(id), action TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, CHECK((owner_id IS NULL) <> (group_id IS NULL)), CHECK(action IN ("created", "updated", "deleted")))');
         $pdo->exec('CREATE TABLE group_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL REFERENCES `groups`(id), created_by INTEGER NOT NULL REFERENCES accounts(id), from_id INTEGER NOT NULL REFERENCES accounts(id), to_id INTEGER NOT NULL REFERENCES accounts(id), amount_minor INTEGER NOT NULL CHECK(amount_minor > 0), currency TEXT NOT NULL, notes TEXT, revision INTEGER NOT NULL DEFAULT 1, acknowledged_at TEXT, acknowledged_by INTEGER REFERENCES accounts(id), created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, CHECK(from_id <> to_id), CHECK((acknowledged_at IS NULL) = (acknowledged_by IS NULL)))');
@@ -177,6 +188,22 @@ try {
     $anonymousExpenses = handle_request($pdo, $config, 'GET', '/expenses');
     $assert($anonymousExpenses['status'] === 303 && $anonymousExpenses['headers']['Location'] === '/login', 'Personal expenses require sign-in.');
 
+    $pdo->prepare('INSERT INTO fx_rate_cache (base_currency, quote_currency, effective_date, rate_decimal) VALUES (?, ?, ?, ?)')->execute(['MXN', 'USD', '2026-11-30', '0.05']);
+    $offlineFxConfig = $config;
+    $offlineFxConfig['fx_fetcher'] = static fn (): bool => false;
+    $cachedConversion = fx_summary($pdo, $offlineFxConfig, [
+        ['currency' => 'USD', 'amount_minor' => 1001], ['currency' => 'MXN', 'amount_minor' => 10000],
+    ], 'USD');
+    $assert($cachedConversion === ['status' => 'ok', 'currency' => 'USD', 'amount_minor' => 1501, 'provider' => 'Frankfurter', 'dates' => ['2026-11-30'], 'cached' => true], 'A dated cached rate supports exact offline display conversion.');
+    $cachedSummaryMarkup = conversion_summary_row($cachedConversion);
+    $assert(str_contains($cachedSummaryMarkup, 'Cached Frankfurter reference rates') && str_contains($cachedSummaryMarkup, 'effective 2026-11-30'), 'Converted summaries show the provider and effective rate date.');
+    $freshFxConfig = $config;
+    $freshFxConfig['fx_fetcher'] = static fn (): string => '[{"date":"2026-12-01","base":"MXN","quote":"USD","rate":0.06}]';
+    $freshConversion = fx_summary($pdo, $freshFxConfig, [['currency' => 'MXN', 'amount_minor' => 10000]], 'USD');
+    $assert($freshConversion['amount_minor'] === 600 && $freshConversion['dates'] === ['2026-12-01'] && !$freshConversion['cached'], 'Fresh published rates refresh the date-aware cache.');
+    $missingConversion = fx_summary($pdo, $offlineFxConfig, [['currency' => 'KWD', 'amount_minor' => 1000]], 'USD');
+    $assert($missingConversion['status'] === 'unavailable', 'Without fresh or cached rates the summary avoids a misleading conversion.');
+
     $login = handle_request($pdo, $config, 'GET', '/login');
     $assert($login['status'] === 200 && str_contains($login['body'], 'name="csrf_token"'), 'Sign-in form provides a CSRF token.');
     $assert(str_contains($login['body'], 'name="viewport"') && str_contains($login['body'], 'for="username"'), 'Sign-in form has mobile and accessible labels.');
@@ -186,6 +213,53 @@ try {
 
     $assert(normalize_username('  Ops.User_1 ') === 'ops.user_1', 'Operator username normalization is predictable.');
     $assert(normalize_username('bad username') === '', 'Operator username validation rejects invalid names.');
+    $assert(app_url_is_https_origin('https://tripsplit.test'), 'Email links require the configured HTTPS origin.');
+    $assert(!app_url_is_https_origin('http://tripsplit.test') && !app_url_is_https_origin('https://tripsplit.test/path'), 'Email links reject insecure or non-origin application URLs.');
+    $mailMessages = [];
+    $signupConfig = $config;
+    $signupConfig['mail_sender'] = static function (string $to, string $subject, string $body) use (&$mailMessages): bool {
+        $mailMessages[] = [$to, $subject, $body];
+        return true;
+    };
+    $signupPage = handle_request($pdo, $signupConfig, 'GET', '/signup');
+    $assert($signupPage['status'] === 200 && str_contains($signupPage['body'], 'type="email"'), 'Public signup provides an accessible email form.');
+    $signupResponse = handle_request($pdo, $signupConfig, 'POST', '/signup', [
+        'csrf_token' => csrf_token(), 'username' => 'new.person', 'email' => ' New.Person@example.org ', 'password' => 'new-person-secure-password',
+    ]);
+    $assert($signupResponse['status'] === 200 && str_contains($signupResponse['body'], 'If the address can be registered'), 'Signup gives a generic delivery response.');
+    $assert(count($mailMessages) === 1 && $mailMessages[0][0] === 'new.person@example.org', 'Signup sends a verification message through the injected sender.');
+    preg_match('/verify-email#([a-f0-9]{64})/', $mailMessages[0][2], $verificationMatch);
+    $verificationToken = $verificationMatch[1] ?? '';
+    $statement = $pdo->prepare('SELECT id, email_verified_at FROM accounts WHERE username = ?');
+    $statement->execute(['new.person']);
+    $newAccount = $statement->fetch();
+    $assert($newAccount && $newAccount['email_verified_at'] === null, 'A newly registered account is unverified.');
+    $assert(!authenticate($pdo, $config, 'new.person', 'new-person-secure-password', '192.0.2.99'), 'Sign-in is blocked before email verification.');
+    $assert(verify_public_email($pdo, $verificationToken), 'A valid email verification token verifies the account.');
+    $assert(!verify_public_email($pdo, $verificationToken), 'Verification tokens cannot be replayed.');
+    $assert(authenticate($pdo, $config, 'new.person', 'new-person-secure-password', '192.0.2.99'), 'Sign-in succeeds after email verification.');
+    unset($_SESSION['account_id'], $_SESSION['auth_version']);
+    $csrf = csrf_token();
+    $duplicateSignup = create_public_account($pdo, 'another.name', 'new.person@example.org', 'another-secure-password');
+    $assert($duplicateSignup['ok'] && $duplicateSignup['token'] === null, 'Duplicate email registration receives the non-enumerating result.');
+    $expiredSignup = create_public_account($pdo, 'expired.person', 'expired.person@example.org', 'expired-secure-password');
+    $statement = $pdo->prepare('UPDATE email_verification_tokens SET expires_at = ? WHERE token_digest = ?');
+    $statement->execute([date('Y-m-d H:i:s', time() - 60), hash('sha256', $expiredSignup['token'])]);
+    $assert(!verify_public_email($pdo, $expiredSignup['token']), 'Expired verification tokens are rejected.');
+    $retriedSignup = create_public_account($pdo, 'expired.person', 'expired.person@example.org', 'expired-secure-password');
+    $assert($retriedSignup['ok'] && is_string($retriedSignup['token']) && $retriedSignup['token'] !== $expiredSignup['token'], 'Unverified accounts can request a replacement verification link.');
+    $failedMailConfig = $signupConfig;
+    $failedMailConfig['mail_sender'] = static fn (): bool => false;
+    $mailFailure = handle_request($pdo, $failedMailConfig, 'POST', '/signup', [
+        'csrf_token' => csrf_token(), 'username' => 'mail.failure', 'email' => 'mail.failure@example.org', 'password' => 'mail-failure-secure-password',
+    ]);
+    $assert($mailFailure['status'] === 200 && str_contains($mailFailure['body'], 'If the address can be registered'), 'Mail delivery failure does not reveal registration status.');
+    $statement = $pdo->prepare('SELECT COUNT(*) FROM accounts WHERE username = ?');
+    $statement->execute(['mail.failure']);
+    $assert((int) $statement->fetchColumn() === 0, 'A signup with failed email delivery can be retried cleanly.');
+    $allowedAttempts = 0;
+    for ($attempt = 0; $attempt < 6; ++$attempt) $allowedAttempts += registration_allowed($pdo, $config, '198.51.100.55') ? 1 : 0;
+    $assert($allowedAttempts === 5, 'Public signup is throttled after five attempts per hour and IP.');
     manage_account($pdo, 'create', 'operator', 'correct-horse-password');
     $statement = $pdo->query("SELECT password_hash FROM accounts WHERE username = 'operator'");
     $assert(password_verify('correct-horse-password', $statement->fetchColumn()), 'Provisioning stores a verified password hash.');
@@ -206,6 +280,55 @@ try {
     $assert(current_groups($pdo, $memberId) === [], 'Other accounts cannot see a group before being added.');
     add_group_member($pdo, $ownerId, $groupId, 'member.two');
     $assert(current_group($pdo, $memberId, $groupId) !== null, 'Adding an existing account grants current group access.');
+    $invitationMail = [];
+    $invitationConfig = $config;
+    $invitationConfig['mail_sender'] = static function (string $to, string $subject, string $body) use (&$invitationMail): bool {
+        $invitationMail[] = [$to, $subject, $body];
+        return true;
+    };
+    create_group_invitation($pdo, $invitationConfig, $ownerId, $groupId, 'NEW.PERSON@example.org');
+    $assert(count($invitationMail) === 1 && $invitationMail[0][0] === 'new.person@example.org', 'Group owners can send invitations to normalized email addresses.');
+    preg_match('/group-invitation#([a-f0-9]{64})/', $invitationMail[0][2], $invitationMatch);
+    $groupInviteToken = $invitationMatch[1] ?? '';
+    $statement = $pdo->prepare('SELECT token_digest FROM group_invitations WHERE email = ? AND group_id = ?');
+    $statement->execute(['new.person@example.org', $groupId]);
+    $assert($statement->fetchColumn() === hash('sha256', $groupInviteToken), 'Group invitation tokens are stored only as one-way digests.');
+    $statement->closeCursor();
+    $assertThrows(static fn () => create_group_invitation($pdo, $invitationConfig, $ownerId, $groupId, 'new.person@example.org'), InvalidArgumentException::class, 'Duplicate active invitations are rejected.');
+    $newAccountStatement = $pdo->prepare('SELECT id, username, email, email_verified_at, auth_version FROM accounts WHERE username = ?');
+    $newAccountStatement->execute(['new.person']);
+    $newAccount = $newAccountStatement->fetch();
+    $newAccountStatement->closeCursor();
+    $statement->execute(['new.person@example.org', $groupId]);
+    $statement->closeCursor();
+    $assert(!accept_group_invitation($pdo, $newAccount, 'wrong-token'), 'Invitation acceptance rejects invalid tokens.');
+    $assert(accept_group_invitation($pdo, $newAccount, $groupInviteToken), 'A verified account with the invited email can accept.');
+    $assert(current_group($pdo, (int) $newAccount['id'], $groupId) !== null, 'Accepting an invitation grants current group access.');
+    $assert(!accept_group_invitation($pdo, $newAccount, $groupInviteToken), 'Accepted invitations cannot be replayed.');
+    create_group_invitation($pdo, $invitationConfig, $ownerId, $groupId, 'revoke.me@example.org');
+    preg_match('/group-invitation#([a-f0-9]{64})/', $invitationMail[1][2], $revokedInviteMatch);
+    $statement = $pdo->prepare('SELECT id FROM group_invitations WHERE email = ? AND group_id = ?');
+    $statement->execute(['revoke.me@example.org', $groupId]);
+    $revokedInvitationId = (int) $statement->fetchColumn();
+    $statement->closeCursor();
+    revoke_group_invitation($pdo, $ownerId, $groupId, $revokedInvitationId);
+    $assert(!accept_group_invitation($pdo, $newAccount, $revokedInviteMatch[1] ?? ''), 'Revoked invitations cannot be accepted.');
+    create_group_invitation($pdo, $invitationConfig, $ownerId, $groupId, 'outsider@example.test');
+    preg_match('/group-invitation#([a-f0-9]{64})/', $invitationMail[2][2], $expiredInviteMatch);
+    $statement = $pdo->prepare('UPDATE group_invitations SET expires_at = ? WHERE token_digest = ?');
+    $statement->execute([gmdate('Y-m-d H:i:s', time() - 60), hash('sha256', $expiredInviteMatch[1])]);
+    $outsiderAccountStatement = $pdo->prepare('SELECT id, username, email, email_verified_at, auth_version FROM accounts WHERE username = ?');
+    $outsiderAccountStatement->execute(['outsider']);
+    $outsiderAccount = $outsiderAccountStatement->fetch();
+    $outsiderAccountStatement->closeCursor();
+    $assert(!accept_group_invitation($pdo, $outsiderAccount, $expiredInviteMatch[1]), 'Expired invitations cannot be accepted.');
+    create_group_invitation($pdo, $invitationConfig, $ownerId, $groupId, 'outsider@example.test');
+    preg_match('/group-invitation#([a-f0-9]{64})/', $invitationMail[3][2], $formerOwnerInviteMatch);
+    $pdo->prepare('UPDATE group_memberships SET removed_at = CURRENT_TIMESTAMP WHERE group_id = ? AND account_id = ?')->execute([$groupId, $ownerId]);
+    $formerOwnerAcceptance = accept_group_invitation($pdo, $outsiderAccount, $formerOwnerInviteMatch[1] ?? '');
+    $pdo->prepare('UPDATE group_memberships SET removed_at = NULL WHERE group_id = ? AND account_id = ?')->execute([$groupId, $ownerId]);
+    $assert(!$formerOwnerAcceptance, 'An invitation cannot be accepted after its inviter stops being an active group owner.');
+    $assertThrows(static fn () => create_group_invitation($pdo, $invitationConfig, $memberId, $groupId, 'unauthorized@example.org'), DomainException::class, 'Only a group owner may create invitations.');
 
     $personalTripId = create_trip($pdo, $ownerId, [
         'name' => 'Private <visit>', 'audience' => 'personal', 'timezone' => 'America/Los_Angeles',
@@ -378,6 +501,10 @@ try {
         'password' => 'correct-horse-password',
     ], ['REMOTE_ADDR' => '192.0.2.11']);
     $assert($signedIn['status'] === 303 && $signedIn['headers']['Location'] === '/', 'Valid sign-in redirects to the protected home.');
+    $convertedPersonalPage = handle_request($pdo, $config, 'GET', '/expenses', [], [], ['convert_to' => 'USD']);
+    $assert($convertedPersonalPage['status'] === 200 && str_contains($convertedPersonalPage['body'], 'Convert totals to') && str_contains($convertedPersonalPage['body'], 'Converted total USD'), 'Personal summaries accept a selected display currency.');
+    $invalidConversionTarget = handle_request($pdo, $config, 'GET', '/expenses', [], [], ['convert_to' => 'CHF']);
+    $assert($invalidConversionTarget['status'] === 422, 'Summary conversion rejects unsupported target currencies.');
     $assert(session_id() !== $beforeLoginSession, 'Sign-in rotates the session identifier.');
     $assert(!csrf_token_is_valid($csrf), 'Sign-in rotates the CSRF token.');
     $successfulKey = login_throttle_key('operator', '192.0.2.11', $config['key']);
@@ -670,6 +797,56 @@ try {
     set_itinerary_check($pdo, $ownerId, $journeyItemId, true);
     set_itinerary_check($pdo, $memberId, $journeyItemId, false);
     $assert(trip_itinerary($pdo, $ownerId, $journeyTripId)[0]['is_checked'] && !trip_itinerary($pdo, $memberId, $journeyTripId)[0]['is_checked'], 'Acceptance journey retains personal itinerary checkmarks.');
+    $customGroupId = create_group($pdo, $ownerId, 'Custom share check');
+    add_group_member($pdo, $ownerId, $customGroupId, 'member.two');
+    $customExpenseId = create_group_expense($pdo, $memberId, $customGroupId, [
+        'description' => 'Custom USD allocation', 'purchase_date' => '2027-08-13', 'amount' => '10.01', 'currency' => 'USD',
+        'payer_id' => (string) $ownerId, 'participants' => [(string) $ownerId, (string) $memberId], 'split_type' => 'custom',
+        'shares' => [(string) $ownerId => '8.01', (string) $memberId => '2.00'],
+    ]);
+    $customExpense = group_expense($pdo, $ownerId, $customExpenseId);
+    $customShares = [];
+    foreach ($customExpense['participants'] as $participant) $customShares[(int) $participant['account_id']] = (int) $participant['share_minor'];
+    ksort($customShares, SORT_NUMERIC);
+    $assert($customExpense['split_type'] === 'custom' && $customShares === [$ownerId => 801, $memberId => 200], 'Custom shares persist exact minor units and their split mode.');
+    $customSettlement = group_settlement($pdo, $ownerId, $customGroupId);
+    $assert($customSettlement['suggestions'] === [['currency' => 'USD', 'from_id' => $memberId, 'to_id' => $ownerId, 'amount_minor' => 200]], 'Settlement uses saved custom shares instead of an equal split.');
+    $assertThrows(static fn () => create_group_expense($pdo, $ownerId, $customGroupId, [
+        'description' => 'Bad custom total', 'purchase_date' => '2027-08-13', 'amount' => '10.01', 'currency' => 'USD',
+        'payer_id' => (string) $ownerId, 'participants' => [(string) $ownerId, (string) $memberId], 'split_type' => 'custom',
+        'shares' => [(string) $ownerId => '8.00', (string) $memberId => '2.00'],
+    ]), InvalidArgumentException::class, 'Custom share totals must match the expense amount exactly.');
+    $customCurrencyInput = [
+        'description' => 'KWD custom allocation', 'purchase_date' => '2027-08-13', 'amount' => '1.235', 'currency' => 'KWD',
+        'payer_id' => (string) $ownerId, 'participants' => [(string) $ownerId, (string) $memberId], 'split_type' => 'custom',
+        'shares' => [(string) $ownerId => '1.000', (string) $memberId => '0.235'],
+    ];
+    $customKwdId = create_group_expense($pdo, $ownerId, $customGroupId, $customCurrencyInput);
+    $assert((int) group_expense($pdo, $ownerId, $customKwdId)['amount_minor'] === 1235, 'Custom allocations respect three-decimal currency precision.');
+    $customExpense = group_expense($pdo, $ownerId, $customExpenseId);
+    update_group_expense($pdo, $ownerId, $customExpenseId, 1, [
+        'description' => 'Edited custom allocation', 'purchase_date' => '2027-08-13', 'amount' => '10.01', 'currency' => 'USD',
+        'payer_id' => (string) $ownerId, 'participants' => [(string) $ownerId, (string) $memberId], 'split_type' => 'custom',
+        'shares' => [(string) $ownerId => '7.01', (string) $memberId => '3.00'],
+    ]);
+    $assert((int) group_expense($pdo, $ownerId, $customExpenseId)['revision'] === 2, 'Custom shares can be edited with the expense revision.');
+    $assertThrows(static fn () => update_group_expense($pdo, $ownerId, $customExpenseId, 1, $customCurrencyInput), StaleExpenseException::class, 'Stale custom-share edits are rejected.');
+    $customPage = group_expense_edit_page(['id' => $ownerId, 'username' => 'operator'], group_expense($pdo, $ownerId, $customExpenseId), group_members($pdo, $ownerId, $customGroupId));
+    $assert(str_contains($customPage, 'name="split_type" value="custom" checked') && str_contains($customPage, 'name="shares[' . $memberId . ']"'), 'Custom share edit forms show the saved method and exact amounts.');
+    $customRepeat = handle_group_expense_repeat_request($pdo, ['id' => $ownerId, 'username' => 'operator'], $customExpenseId, 'GET');
+    $assert(str_contains($customRepeat['body'], 'name="split_type" value="custom" checked') && str_contains($customRepeat['body'], 'name="shares[' . $memberId . ']" inputmode="decimal" value="3.00"'), 'Repeating a custom expense carries the split mode and editable shares into its draft.');
+    $previousTestAccount = $_SESSION['account_id'] ?? null;
+    $previousTestAuthVersion = $_SESSION['auth_version'] ?? null;
+    $_SESSION['account_id'] = $ownerId;
+    $_SESSION['auth_version'] = 1;
+    $customRoute = handle_request($pdo, $config, 'POST', '/groups/' . $customGroupId . '/expenses', [
+        'csrf_token' => csrf_token(), 'description' => 'Custom route expense', 'purchase_date' => '2027-08-14', 'amount' => '5.00', 'currency' => 'USD',
+        'payer_id' => (string) $ownerId, 'participants' => [(string) $ownerId, (string) $memberId], 'split_type' => 'custom',
+        'shares' => [(string) $ownerId => '4.00', (string) $memberId => '1.00'], 'trip_id' => '', 'notes' => '',
+    ]);
+    if ($previousTestAccount === null) unset($_SESSION['account_id']); else $_SESSION['account_id'] = $previousTestAccount;
+    if ($previousTestAuthVersion === null) unset($_SESSION['auth_version']); else $_SESSION['auth_version'] = $previousTestAuthVersion;
+    $assert($customRoute['status'] === 303 && count(group_expenses($pdo, $ownerId, $customGroupId)) === 3, 'The group expense form saves a custom split through the protected route.');
     $journeyCsv = handle_request($pdo, $config, 'GET', '/trips/' . $journeyTripId . '/expenses.csv');
     $assert($journeyCsv['status'] === 200 && str_contains($journeyCsv['body'], 'Harbor dinner') && !str_contains($journeyCsv['body'], 'Untaged snacks'), 'Acceptance journey exports only the selected trip ledger.');
     $journeyToken = create_guest_settlement_link($pdo, $ownerId, $journeyGroupId, 7);
@@ -720,7 +897,7 @@ try {
     }
     if (isset($pdo) && ($testDriver ?? '') === 'mysql') {
         try {
-            foreach (['guest_settlement_links', 'itinerary_checks', 'itinerary_items', 'payment_activity', 'group_payments', 'expense_activity', 'expense_participants', 'expenses', 'trips', 'group_memberships', '`groups`', 'login_attempts', 'accounts'] as $table) {
+            foreach (['guest_settlement_links', 'itinerary_checks', 'itinerary_items', 'payment_activity', 'group_payments', 'expense_activity', 'expense_participants', 'expenses', 'trips', 'fx_rate_cache', 'group_invitations', 'group_memberships', '`groups`', 'email_verification_tokens', 'login_attempts', 'accounts'] as $table) {
                 $pdo->exec('DROP TABLE IF EXISTS ' . $table);
             }
         } catch (Throwable $error) {

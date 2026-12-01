@@ -24,9 +24,11 @@ function group_settlement(PDO $pdo, int $accountId, int $groupId): array
     $statement = $pdo->prepare('SELECT id, payer_id, amount_minor, currency FROM expenses WHERE group_id = ? AND owner_id IS NULL');
     $statement->execute([$groupId]);
     foreach ($statement->fetchAll() as $row) {
-        $participants = $pdo->prepare('SELECT account_id FROM expense_participants WHERE expense_id = ? ORDER BY account_id');
+        $participants = $pdo->prepare('SELECT account_id, share_minor FROM expense_participants WHERE expense_id = ? ORDER BY account_id');
         $participants->execute([(int) $row['id']]);
-        $expenses[] = ['payer_id' => (int) $row['payer_id'], 'amount_minor' => (int) $row['amount_minor'], 'currency' => $row['currency'], 'participant_ids' => array_map('intval', $participants->fetchAll(PDO::FETCH_COLUMN))];
+        $shares = [];
+        foreach ($participants->fetchAll() as $participant) $shares[(int) $participant['account_id']] = (int) $participant['share_minor'];
+        $expenses[] = ['payer_id' => (int) $row['payer_id'], 'amount_minor' => (int) $row['amount_minor'], 'currency' => $row['currency'], 'shares' => $shares];
     }
     $statement = $pdo->prepare('SELECT from_id, to_id, amount_minor, currency FROM group_payments WHERE group_id = ?');
     $statement->execute([$groupId]);

@@ -64,8 +64,8 @@ function create_group_expense(PDO $pdo, int $actorId, int $groupId, array $input
     $expense = validate_group_expense($pdo, $actorId, $groupId, $input);
     $pdo->beginTransaction();
     try {
-        $statement = $pdo->prepare('INSERT INTO expenses (group_id, created_by, payer_id, trip_id, description, purchase_date, purchase_time, purchase_timezone, amount_minor, currency, notes, card_charge_minor, card_charge_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        $statement->execute([$groupId, $actorId, $expense['payer_id'], $expense['trip_id'], $expense['description'], $expense['purchase_date'], $expense['purchase_time'], $expense['purchase_timezone'], $expense['amount_minor'], $expense['currency'], $expense['notes'], $expense['card_charge_minor'], $expense['card_charge_currency']]);
+        $statement = $pdo->prepare('INSERT INTO expenses (group_id, created_by, payer_id, trip_id, description, purchase_date, purchase_time, purchase_timezone, amount_minor, currency, split_type, notes, card_charge_minor, card_charge_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        $statement->execute([$groupId, $actorId, $expense['payer_id'], $expense['trip_id'], $expense['description'], $expense['purchase_date'], $expense['purchase_time'], $expense['purchase_timezone'], $expense['amount_minor'], $expense['currency'], $expense['split_type'], $expense['notes'], $expense['card_charge_minor'], $expense['card_charge_currency']]);
         $id = (int) $pdo->lastInsertId();
         save_group_expense_participants($pdo, $id, $expense['shares']);
         write_expense_activity($pdo, $id, $actorId, null, $groupId, 'created');
@@ -89,8 +89,8 @@ function update_group_expense(PDO $pdo, int $actorId, int $expenseId, int $revis
     $expense = validate_group_expense($pdo, $actorId, (int) $current['group_id'], $input, $expenseId);
     $pdo->beginTransaction();
     try {
-        $statement = $pdo->prepare('UPDATE expenses SET payer_id = ?, trip_id = ?, description = ?, purchase_date = ?, purchase_time = ?, purchase_timezone = ?, amount_minor = ?, currency = ?, notes = ?, card_charge_minor = ?, card_charge_currency = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND group_id = ? AND revision = ?');
-        $statement->execute([$expense['payer_id'], $expense['trip_id'], $expense['description'], $expense['purchase_date'], $expense['purchase_time'], $expense['purchase_timezone'], $expense['amount_minor'], $expense['currency'], $expense['notes'], $expense['card_charge_minor'], $expense['card_charge_currency'], $expenseId, $current['group_id'], $revision]);
+        $statement = $pdo->prepare('UPDATE expenses SET payer_id = ?, trip_id = ?, description = ?, purchase_date = ?, purchase_time = ?, purchase_timezone = ?, amount_minor = ?, currency = ?, split_type = ?, notes = ?, card_charge_minor = ?, card_charge_currency = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND group_id = ? AND revision = ?');
+        $statement->execute([$expense['payer_id'], $expense['trip_id'], $expense['description'], $expense['purchase_date'], $expense['purchase_time'], $expense['purchase_timezone'], $expense['amount_minor'], $expense['currency'], $expense['split_type'], $expense['notes'], $expense['card_charge_minor'], $expense['card_charge_currency'], $expenseId, $current['group_id'], $revision]);
         if ($statement->rowCount() !== 1) throw new StaleExpenseException('This expense changed after you opened it.');
         $pdo->prepare('DELETE FROM expense_participants WHERE expense_id = ?')->execute([$expenseId]);
         save_group_expense_participants($pdo, $expenseId, $expense['shares']);
@@ -134,7 +134,7 @@ function validate_group_expense(PDO $pdo, int $actorId, int $groupId, array $inp
         $tripId = (int) $candidate;
     }
     $payer = filter_var($input['payer_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    $statement = $pdo->prepare('SELECT account_id FROM group_memberships WHERE group_id = ?');
+    $statement = $pdo->prepare('SELECT account_id FROM group_memberships WHERE group_id = ? AND removed_at IS NULL');
     $statement->execute([$groupId]);
     $memberIds = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
     if ($payer === false || !in_array((int) $payer, $memberIds, true)) throw new InvalidArgumentException('Choose a current group member as payer.');
@@ -147,7 +147,26 @@ function validate_group_expense(PDO $pdo, int $actorId, int $groupId, array $inp
     foreach ($ids as $id) if (!in_array($id, $memberIds, true) && !in_array($id, $existing, true)) throw new InvalidArgumentException('New participants must be current group members.');
     $data['trip_id'] = $tripId;
     $data['payer_id'] = (int) $payer;
-    $data['shares'] = money_equal_shares($data['amount_minor'], $ids);
+    $splitType = is_string($input['split_type'] ?? null) ? $input['split_type'] : 'equal';
+    if (!in_array($splitType, ['equal', 'custom'], true)) throw new InvalidArgumentException('Choose an equal or custom split.');
+    $data['split_type'] = $splitType;
+    if ($splitType === 'equal') {
+        $data['shares'] = money_equal_shares($data['amount_minor'], $ids);
+    } else {
+        $rawShares = $input['shares'] ?? null;
+        if (!is_array($rawShares)) throw new InvalidArgumentException('Enter a custom share for every selected participant.');
+        $shares = [];
+        $totalShares = 0;
+        foreach ($ids as $id) {
+            $rawShare = $rawShares[(string) $id] ?? $rawShares[$id] ?? null;
+            if (!is_string($rawShare)) throw new InvalidArgumentException('Enter a custom share for every selected participant.');
+            $shareMinor = money_parse_amount($rawShare, $data['currency']);
+            $totalShares = money_add($totalShares, $shareMinor);
+            $shares[$id] = $shareMinor;
+        }
+        if ($totalShares !== $data['amount_minor']) throw new InvalidArgumentException('Custom shares must add up to the expense total.');
+        $data['shares'] = $shares;
+    }
     return $data;
 }
 
@@ -185,7 +204,9 @@ function normalize_expense_filters(array $input): array
     if ($from !== null && $to !== null && $from > $to) throw new InvalidArgumentException('The end date must be on or after the start date.');
     $currency = is_string($input['currency'] ?? null) ? $input['currency'] : '';
     if ($currency !== '') money_precision($currency);
-    return ['from' => $from ?? '', 'to' => $to ?? '', 'currency' => $currency];
+    $convertTo = is_string($input['convert_to'] ?? null) ? $input['convert_to'] : '';
+    if ($convertTo !== '') money_precision($convertTo);
+    return ['from' => $from ?? '', 'to' => $to ?? '', 'currency' => $currency, 'convert_to' => $convertTo];
 }
 
 function expense_filter_sql(array $filters): array

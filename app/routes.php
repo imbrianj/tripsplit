@@ -14,6 +14,30 @@ function handle_request(PDO $pdo, array $config, string $method, string $path, a
             ? ['status' => 404, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => 'This guest link is invalid, expired, or revoked.']
             : ['status' => 200, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => guest_settlement_fragment($summary)];
     }
+    if ($path === '/signup') {
+        if ($method === 'GET') return ['status' => 200, 'headers' => [], 'body' => signup_page()];
+        if ($method !== 'POST') return ['status' => 405, 'headers' => ['Allow' => 'GET, POST'], 'body' => 'Method not allowed.'];
+        if (!csrf_token_is_valid($post['csrf_token'] ?? null)) return ['status' => 403, 'headers' => [], 'body' => 'The form expired. Reload the page and try again.'];
+        if (strlen((string) $config['key']) < 32 || !app_url_is_https_origin((string) ($config['base_url'] ?? ''))) return ['status' => 503, 'headers' => [], 'body' => 'Account registration is temporarily unavailable.'];
+        if (!registration_allowed($pdo, $config, (string) ($server['REMOTE_ADDR'] ?? ''))) return ['status' => 429, 'headers' => [], 'body' => signup_page('Too many registration attempts. Try again later.')];
+        $created = create_public_account($pdo, (string) ($post['username'] ?? ''), (string) ($post['email'] ?? ''), (string) ($post['password'] ?? ''));
+        if (!$created['ok']) return ['status' => 200, 'headers' => [], 'body' => signup_page($created['message'])];
+        if (is_string($created['token']) && !send_verification_email($config, $created['email'], $created['token'])) {
+            if (is_int($created['id'])) discard_unmailed_account($pdo, $created['id']);
+            return ['status' => 200, 'headers' => [], 'body' => signup_page('If the address can be registered, a verification email will arrive shortly.')];
+        }
+        return ['status' => 200, 'headers' => [], 'body' => signup_page('If the address can be registered, a verification email will arrive shortly.')];
+    }
+    if ($path === '/verify-email') {
+        if ($method === 'GET') return ['status' => 200, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => email_verification_page()];
+        if ($method !== 'POST') return ['status' => 405, 'headers' => ['Allow' => 'POST'], 'body' => 'Method not allowed.'];
+        $verified = verify_public_email($pdo, $post['token'] ?? null);
+        return ['status' => $verified ? 200 : 400, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => $verified ? 'Email verified.' : 'This verification link is invalid or expired.'];
+    }
+    if ($path === '/group-invitation') {
+        if ($method !== 'GET') return ['status' => 405, 'headers' => ['Allow' => 'GET'], 'body' => 'Method not allowed.'];
+        return ['status' => 200, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => group_invitation_page()];
+    }
     if ($path === '/login') {
         if (current_account($pdo)) {
             return ['status' => 303, 'headers' => ['Location' => '/'], 'body' => ''];
@@ -58,6 +82,12 @@ function handle_request(PDO $pdo, array $config, string $method, string $path, a
     }
 
     $account = current_account($pdo);
+    if ($path === '/group-invitation/accept') {
+        if ($method !== 'POST') return ['status' => 405, 'headers' => ['Allow' => 'POST'], 'body' => 'Method not allowed.'];
+        if (!$account) return ['status' => 401, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => 'Sign in with the invited email address.'];
+        $accepted = accept_group_invitation($pdo, $account, $post['token'] ?? null);
+        return ['status' => $accepted ? 200 : 400, 'headers' => ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'], 'body' => $accepted ? 'Invitation accepted.' : 'This invitation is invalid, expired, revoked, or addressed to another account.'];
+    }
     if (preg_match('#\A/expenses\.csv\z#', $path) === 1) {
         if (!$account) return ['status' => 303, 'headers' => ['Location' => '/login'], 'body' => ''];
         if ($method !== 'GET') return ['status' => 405, 'headers' => ['Allow' => 'GET'], 'body' => 'Method not allowed.'];
@@ -128,7 +158,7 @@ function handle_request(PDO $pdo, array $config, string $method, string $path, a
     }
     if (preg_match('#\A/groups/([1-9][0-9]*)/expenses\z#', $path, $matches) === 1) {
         if (!$account) return ['status' => 303, 'headers' => ['Location' => '/login'], 'body' => ''];
-        return handle_group_expenses_request($pdo, $account, (int) $matches[1], $method, $post, $query);
+        return handle_group_expenses_request($pdo, $config, $account, (int) $matches[1], $method, $post, $query);
     }
     if (preg_match('#\A/group-expenses/([1-9][0-9]*)\z#', $path, $matches) === 1) {
         if (!$account) return ['status' => 303, 'headers' => ['Location' => '/login'], 'body' => ''];
@@ -138,14 +168,14 @@ function handle_request(PDO $pdo, array $config, string $method, string $path, a
         if (!$account) {
             return ['status' => 303, 'headers' => ['Location' => '/login'], 'body' => ''];
         }
-        return handle_group_members_request($pdo, $account, (int) $matches[1], $method, $post);
+        return handle_group_members_request($pdo, $config, $account, (int) $matches[1], $method, $post);
     }
 
     if (preg_match('#\A/trips/([1-9][0-9]*)\z#', $path, $matches) === 1) {
         if (!$account) {
             return ['status' => 303, 'headers' => ['Location' => '/login'], 'body' => ''];
         }
-        return handle_trip_request($pdo, $account, (int) $matches[1], $method, $post, $query);
+        return handle_trip_request($pdo, $config, $account, (int) $matches[1], $method, $post, $query);
     }
 
     if (preg_match('#\A/expenses/([1-9][0-9]*)\z#', $path, $matches) === 1) {
@@ -162,7 +192,7 @@ function handle_request(PDO $pdo, array $config, string $method, string $path, a
         return match ($path) {
             '/groups' => handle_groups_request($pdo, $account, $method, $post),
             '/trips' => handle_trips_request($pdo, $account, $method, $post),
-            default => handle_personal_expenses_request($pdo, $account, $method, $post, $query),
+            default => handle_personal_expenses_request($pdo, $config, $account, $method, $post, $query),
         };
     }
 
@@ -287,7 +317,7 @@ function handle_group_expense_repeat_request(PDO $pdo, array $account, int $expe
     )];
 }
 
-function handle_group_expenses_request(PDO $pdo, array $account, int $groupId, string $method, array $post, array $query = []): array
+function handle_group_expenses_request(PDO $pdo, array $config, array $account, int $groupId, string $method, array $post, array $query = []): array
 {
     $group = current_group($pdo, (int) $account['id'], $groupId);
     if (!$group) return ['status' => 404, 'headers' => [], 'body' => 'Not found.'];
@@ -297,7 +327,9 @@ function handle_group_expenses_request(PDO $pdo, array $account, int $groupId, s
         $filterError = null;
         try { $filters = normalize_expense_filters($query); }
         catch (InvalidArgumentException $error) { $filters = []; $filterError = $error->getMessage(); }
-        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => group_expenses_page($account, $group, group_expenses($pdo, (int) $account['id'], $groupId, null, $filters), $members, $trips, $filterError, group_settlement($pdo, (int) $account['id'], $groupId), group_payments($pdo, (int) $account['id'], $groupId), group_payment_members($pdo, (int) $account['id'], $groupId), null, $filters)];
+        $rows = group_expenses($pdo, (int) $account['id'], $groupId, null, $filters);
+        $conversion = ($filters['convert_to'] ?? '') === '' ? null : fx_summary($pdo, $config, $rows, $filters['convert_to']);
+        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => group_expenses_page($account, $group, $rows, $members, $trips, $filterError, group_settlement($pdo, (int) $account['id'], $groupId), group_payments($pdo, (int) $account['id'], $groupId), group_payment_members($pdo, (int) $account['id'], $groupId), null, $filters, $conversion)];
     }
     if ($method !== 'POST') return ['status' => 405, 'headers' => ['Allow' => 'GET, POST'], 'body' => 'Method not allowed.'];
     if (!csrf_token_is_valid($post['csrf_token'] ?? null)) return ['status' => 403, 'headers' => [], 'body' => 'The form expired. Reload the page and try again.'];
@@ -305,7 +337,7 @@ function handle_group_expenses_request(PDO $pdo, array $account, int $groupId, s
         create_group_expense($pdo, (int) $account['id'], $groupId, $post);
         return ['status' => 303, 'headers' => ['Location' => '/groups/' . $groupId . '/expenses'], 'body' => ''];
     } catch (InvalidArgumentException $error) {
-        return ['status' => 422, 'headers' => [], 'body' => group_expenses_page($account, $group, group_expenses($pdo, (int) $account['id'], $groupId), $members, $trips, $error->getMessage(), group_settlement($pdo, (int) $account['id'], $groupId), group_payments($pdo, (int) $account['id'], $groupId), group_payment_members($pdo, (int) $account['id'], $groupId))];
+        return ['status' => 422, 'headers' => [], 'body' => group_expenses_page($account, $group, group_expenses($pdo, (int) $account['id'], $groupId), $members, $trips, $error->getMessage(), group_settlement($pdo, (int) $account['id'], $groupId), group_payments($pdo, (int) $account['id'], $groupId), group_payment_members($pdo, (int) $account['id'], $groupId), $post)];
     } catch (DomainException) {
         return ['status' => 403, 'headers' => [], 'body' => 'You are not allowed to add an expense to this group.'];
     }
@@ -444,7 +476,7 @@ function handle_groups_request(PDO $pdo, array $account, string $method, array $
     }
 }
 
-function handle_group_members_request(PDO $pdo, array $account, int $groupId, string $method, array $post): array
+function handle_group_members_request(PDO $pdo, array $config, array $account, int $groupId, string $method, array $post): array
 {
     $members = group_members($pdo, (int) $account['id'], $groupId);
     if ($members === null) {
@@ -452,7 +484,7 @@ function handle_group_members_request(PDO $pdo, array $account, int $groupId, st
     }
     $group = current_group($pdo, (int) $account['id'], $groupId);
     if ($method === 'GET') {
-        return ['status' => 200, 'headers' => [], 'body' => group_members_page($account, $group, $members)];
+        return ['status' => 200, 'headers' => [], 'body' => group_members_page($account, $group, $members, null, pending_group_invitations($pdo, (int) $account['id'], $groupId))];
     }
     if ($method !== 'POST') {
         return ['status' => 405, 'headers' => ['Allow' => 'GET, POST'], 'body' => 'Method not allowed.'];
@@ -466,13 +498,20 @@ function handle_group_members_request(PDO $pdo, array $account, int $groupId, st
             add_group_member($pdo, (int) $account['id'], $groupId, $username);
         } elseif (($post['action'] ?? '') === 'remove') {
             remove_group_member($pdo, (int) $account['id'], $groupId, $username);
+        } elseif (($post['action'] ?? '') === 'invite') {
+            create_group_invitation($pdo, $config, (int) $account['id'], $groupId, (string) ($post['email'] ?? ''));
+        } elseif (($post['action'] ?? '') === 'revoke-invitation') {
+            revoke_group_invitation($pdo, (int) $account['id'], $groupId, (int) ($post['invitation_id'] ?? 0));
         } else {
             throw new InvalidArgumentException('Choose an add or remove action.');
         }
         return ['status' => 303, 'headers' => ['Location' => '/groups/' . $groupId . '/members'], 'body' => ''];
     } catch (InvalidArgumentException $error) {
         $members = group_members($pdo, (int) $account['id'], $groupId) ?? [];
-        return ['status' => 422, 'headers' => [], 'body' => group_members_page($account, $group, $members, $error->getMessage())];
+        return ['status' => 422, 'headers' => [], 'body' => group_members_page($account, $group, $members, $error->getMessage(), pending_group_invitations($pdo, (int) $account['id'], $groupId))];
+    } catch (RuntimeException $error) {
+        $members = group_members($pdo, (int) $account['id'], $groupId) ?? [];
+        return ['status' => 503, 'headers' => [], 'body' => group_members_page($account, $group, $members, 'The invitation email could not be sent. Check mail delivery and try again.', pending_group_invitations($pdo, (int) $account['id'], $groupId))];
     } catch (DomainException $error) {
         return ['status' => 403, 'headers' => [], 'body' => 'You are not allowed to change this group.'];
     }
@@ -499,7 +538,7 @@ function handle_trips_request(PDO $pdo, array $account, string $method, array $p
     }
 }
 
-function handle_trip_request(PDO $pdo, array $account, int $tripId, string $method, array $post, array $query = []): array
+function handle_trip_request(PDO $pdo, array $config, array $account, int $tripId, string $method, array $post, array $query = []): array
 {
     $trip = accessible_trip($pdo, (int) $account['id'], $tripId);
     if (!$trip) {
@@ -509,7 +548,9 @@ function handle_trip_request(PDO $pdo, array $account, int $tripId, string $meth
         $filterError = null;
         try { $filters = normalize_expense_filters($query); }
         catch (InvalidArgumentException $error) { $filters = []; $filterError = $error->getMessage(); }
-        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => trip_page($account, $trip, $filterError, trip_expenses_for_account($pdo, $account, $trip, $filters), $filters, trip_itinerary($pdo, (int) $account['id'], $tripId))];
+        $rows = trip_expenses_for_account($pdo, $account, $trip, $filters);
+        $conversion = ($filters['convert_to'] ?? '') === '' ? null : fx_summary($pdo, $config, $rows, $filters['convert_to']);
+        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => trip_page($account, $trip, $filterError, $rows, $filters, trip_itinerary($pdo, (int) $account['id'], $tripId), $conversion)];
     }
     if ($method !== 'POST') {
         return ['status' => 405, 'headers' => ['Allow' => 'GET, POST'], 'body' => 'Method not allowed.'];
@@ -534,13 +575,15 @@ function trip_expenses_for_account(PDO $pdo, array $account, array $trip, array 
     return group_expenses($pdo, (int) $account['id'], (int) $trip['group_id'], $tripId, $filters);
 }
 
-function handle_personal_expenses_request(PDO $pdo, array $account, string $method, array $post, array $query = []): array
+function handle_personal_expenses_request(PDO $pdo, array $config, array $account, string $method, array $post, array $query = []): array
 {
     if ($method === 'GET') {
         $filterError = null;
         try { $filters = normalize_expense_filters($query); }
         catch (InvalidArgumentException $error) { $filters = []; $filterError = $error->getMessage(); }
-        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => personal_expenses_page($account, personal_expenses($pdo, (int) $account['id'], null, $filters), personal_trips($pdo, (int) $account['id']), $filterError, null, false, $filters)];
+        $rows = personal_expenses($pdo, (int) $account['id'], null, $filters);
+        $conversion = ($filters['convert_to'] ?? '') === '' ? null : fx_summary($pdo, $config, $rows, $filters['convert_to']);
+        return ['status' => $filterError === null ? 200 : 422, 'headers' => [], 'body' => personal_expenses_page($account, $rows, personal_trips($pdo, (int) $account['id']), $filterError, null, false, $filters, $conversion)];
     }
     if ($method !== 'POST') {
         return ['status' => 405, 'headers' => ['Allow' => 'GET, POST'], 'body' => 'Method not allowed.'];
@@ -626,6 +669,7 @@ function login_page(bool $failed): string
             <p><label for="password">Password</label><br><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required></p>
             <button type="submit">Sign in</button>
         </form>
+        <p><a href="/signup">Create an account</a></p>
     </main>
 </body>
 </html>

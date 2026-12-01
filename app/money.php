@@ -87,7 +87,19 @@ function money_group_balances(array $expenses, array $payments = []): array
         money_precision($currency);
         $amount = money_positive_integer($expense['amount_minor'] ?? null);
         $payerId = money_account_id($expense['payer_id'] ?? null);
-        $shares = money_equal_shares($amount, is_array($expense['participant_ids'] ?? null) ? $expense['participant_ids'] : []);
+        if (is_array($expense['shares'] ?? null)) {
+            $shares = [];
+            $shareTotal = 0;
+            foreach ($expense['shares'] as $participantId => $share) {
+                $participantId = money_account_id($participantId);
+                $share = money_positive_integer($share);
+                $shareTotal = money_add($shareTotal, $share);
+                $shares[$participantId] = $share;
+            }
+            if ($shareTotal !== $amount || $shares === []) throw new InvalidArgumentException('Expense shares must sum to the expense total.');
+        } else {
+            $shares = money_equal_shares($amount, is_array($expense['participant_ids'] ?? null) ? $expense['participant_ids'] : []);
+        }
         $balances[$currency][$payerId] = money_add($balances[$currency][$payerId] ?? 0, $amount);
         foreach ($shares as $participantId => $share) {
             $balances[$currency][$participantId] = money_add($balances[$currency][$participantId] ?? 0, -$share);

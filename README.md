@@ -2,15 +2,16 @@
 
 A small, self-hosted tool for personal expenses, splitting costs with friends, and keeping a simple trip itinerary. It is intended for personal use, with no subscriptions or expense quotas.
 
-**Status:** Foundation, account access, groups, trips, core money calculations, personal and group expense ledgers, repeat drafts, balances, repayments, activity history, date/currency filters with spending summaries, trip itineraries, narrow guest settlement links, and CSV export are implemented. Complete-journey verification and release preparation remain. [CHECKLIST.md](CHECKLIST.md) is the scoped implementation plan and progress tracker; [AGENTS.md](AGENTS.md) sets the working rules.
+**Status:** The original feature set and the requested additions—verified signup, email invitations, custom shares, display-only currency conversion, and a basic offline shell—are implemented. Automated checks pass; live mail, full MySQL verification, browser offline/phone checks, and hosting verification remain. See [CHECKLIST.md](CHECKLIST.md) for current implementation status and verification.
 
-## First-release shape
+## First-release target behavior
 
 - Each person has a private personal expense ledger. A group has its own shared ledger and can be used without a trip.
 - Trips can be personal or linked to a group. Personal trips belong to their creator; only group owners create and edit group-trip details. A trip's audience is fixed when created. One group can have multiple trips; trip expense views filter the same group ledger.
-- A shared expense has one payer and an equal split among selected group members. Group balances and suggested repayments are per person and per currency; trip views show spending and do not create a second settlement. External payments can be recorded and optionally acknowledged.
+- A shared expense has one payer and can be split equally or by exact per-person amounts. Group balances and suggested repayments are per person and per currency; trip views show spending and do not create a second settlement. External payments can be recorded and optionally acknowledged.
 - Itineraries are entered manually, with local times, confirmation details, and personal checkmarks. A narrow, expiring guest link can show the live group settlement summary without granting access to its expenses or itinerary.
 - Basic filters, spending totals, activity history, expense repeat, and a simple expense CSV support everyday use and reconciliation.
+- People can register with a verified email; group owners can invite verified accounts by email. Spending summaries may show latest published reference-rate conversions with their source and date, while the ledger and settlements remain in original currencies. A small offline shell explains connection loss; writes require a live connection.
 
 See the checklist for exact behavior, permissions, a concrete acceptance journey, and deferred features. The status above describes the current implementation; remaining first-release work is tracked there.
 
@@ -22,7 +23,7 @@ Tests should protect valuable behavior and finish in seconds. The complete requi
 
 ## Local development
 
-Install PHP 8.2 or newer with the PDO MySQL extension, plus MySQL 8.0 or a compatible MySQL server. No Composer packages or frontend build are needed. Copy `.env.example` to `.env`, set local database values and the site's HTTPS origin in `APP_URL`, and replace `APP_KEY` with a random secret (for example, `php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'`). `APP_URL` is used to create shareable guest settlement links. Load the environment before running database commands:
+Install PHP 8.2 or newer with the PDO MySQL extension, plus MySQL 8.0 or a compatible MySQL server. No Composer packages or frontend build are needed. Copy `.env.example` to `.env`, set local database values and the site's HTTPS origin in `APP_URL`, configure `MAIL_FROM` for public signup, and replace `APP_KEY` with a random secret (for example, `php -r 'echo bin2hex(random_bytes(32)), PHP_EOL;'`). `APP_URL` is used to create shareable guest settlement and email verification links. Load the environment before running database commands:
 
 ```sh
 set -a
@@ -51,16 +52,16 @@ For a hosted installation, set the site's document root to `public/`, use a supp
 
 ## Operator account setup
 
-There is no public signup or web-based account administration. From an SSH shell in the application directory, create or reset an account using the CLI command below; the password is read without echoing and is not put in shell history:
+Public signup requires an email verification link. For installation or recovery, an operator can create an already verified account or reset its password from SSH; the password is read without echoing and is not put in shell history. Set `MAIL_FROM` to an address on the hosted domain and configure the host's mail delivery before enabling signup.
 
 ```sh
 read -r -s -p 'New password: ' TRIPSPLIT_PASSWORD; printf '\n'
 export TRIPSPLIT_PASSWORD
-php bin/account.php create operator
+php bin/account.php create operator operator@example.com
 unset TRIPSPLIT_PASSWORD
 ```
 
-Use `reset` instead of `create` to change an existing account's password. Passwords must be at least 12 characters. A reset invalidates that account's active sessions. DreamHost requires a shell-enabled user to run CLI commands over SSH; see [DreamHost's SSH overview](https://help.dreamhost.com/hc/en-us/articles/216041267-SSH-overview) and [PHP CLI overview](https://help.dreamhost.com/hc/en-us/articles/214202238-Command-line-PHP-overview).
+Use `reset` instead of `create` to change an existing account's password. Passwords must be at least 12 characters. A reset invalidates that account's active sessions. DreamHost's PHP mail function is available, although its documentation recommends authenticated SMTP for better delivery; verify actual delivery with the selected domain and hosting account before inviting real users ([mail overview](https://help.dreamhost.com/hc/en-us/articles/216687518-PHP-mail)). DreamHost requires a shell-enabled user to run CLI commands over SSH; see [SSH overview](https://help.dreamhost.com/hc/en-us/articles/216041267-SSH-overview) and [PHP CLI overview](https://help.dreamhost.com/hc/en-us/articles/214202238-Command-line-PHP-overview).
 
 The existing [FreeSplit repository](https://github.com/imbrianj/freesplit) is a reference for product intent and lessons learned, not a dependency or migration target. Its code and uncommitted changes remain there.
 

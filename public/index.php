@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 $config = require dirname(__DIR__) . '/app/bootstrap.php';
 require_once dirname(__DIR__) . '/app/auth.php';
+require_once dirname(__DIR__) . '/app/account_admin.php';
+require_once dirname(__DIR__) . '/app/accounts.php';
+require_once dirname(__DIR__) . '/app/invitations.php';
+require_once dirname(__DIR__) . '/app/fx.php';
 require_once dirname(__DIR__) . '/app/view.php';
 require_once dirname(__DIR__) . '/app/routes.php';
 require_once dirname(__DIR__) . '/app/groups_trips.php';

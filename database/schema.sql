@@ -1,11 +1,26 @@
 CREATE TABLE accounts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     username VARCHAR(64) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    email_verified_at TIMESTAMP NULL,
     password_hash VARCHAR(255) NOT NULL,
     auth_version INT UNSIGNED NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
-    UNIQUE KEY accounts_username_unique (username)
+    UNIQUE KEY accounts_username_unique (username),
+    UNIQUE KEY accounts_email_unique (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE email_verification_tokens (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    account_id BIGINT UNSIGNED NOT NULL,
+    token_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    expires_at DATETIME NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY email_verification_digest_unique (token_digest),
+    KEY email_verification_account_idx (account_id),
+    CONSTRAINT email_verification_account_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE login_attempts (
@@ -35,6 +50,33 @@ CREATE TABLE group_memberships (
     KEY group_memberships_account_idx (account_id),
     CONSTRAINT group_memberships_group_fk FOREIGN KEY (group_id) REFERENCES `groups` (id) ON DELETE CASCADE,
     CONSTRAINT group_memberships_account_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE group_invitations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    group_id BIGINT UNSIGNED NOT NULL,
+    created_by BIGINT UNSIGNED NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    token_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    expires_at DATETIME NOT NULL,
+    revoked_at TIMESTAMP NULL,
+    accepted_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY group_invitation_digest_unique (token_digest),
+    KEY group_invitation_group_email_idx (group_id, email),
+    CONSTRAINT group_invitation_group_fk FOREIGN KEY (group_id) REFERENCES `groups` (id) ON DELETE CASCADE,
+    CONSTRAINT group_invitation_creator_fk FOREIGN KEY (created_by) REFERENCES accounts (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE fx_rate_cache (
+    base_currency CHAR(3) NOT NULL,
+    quote_currency CHAR(3) NOT NULL,
+    effective_date DATE NOT NULL,
+    rate_decimal VARCHAR(40) NOT NULL,
+    fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (base_currency, quote_currency),
+    CONSTRAINT fx_rate_pair_check CHECK (base_currency <> quote_currency)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE trips (
@@ -70,6 +112,7 @@ CREATE TABLE expenses (
     purchase_timezone VARCHAR(64) NULL,
     amount_minor BIGINT UNSIGNED NOT NULL,
     currency CHAR(3) NOT NULL,
+    split_type ENUM('equal', 'custom') NOT NULL DEFAULT 'equal',
     notes TEXT NULL,
     card_charge_minor BIGINT UNSIGNED NULL,
     card_charge_currency CHAR(3) NULL,
